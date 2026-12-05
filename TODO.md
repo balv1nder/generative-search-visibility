@@ -160,8 +160,10 @@ per-paper notes, relevance and priority.
       slot effect established, rank no effect; within-query AUC adopted (research log, entry 7)
 - [ ] mxbai features on full text for the step-4 rows (needs Ollama on the laptop)
 - [ ] Recompute Ronita's model table with the within-query AUC
-- [ ] Hugging Face provider (Qwen3-4B, thinking off) + Colab notebook in our repo; Ronita runs step 4
-      with her engine and the paper's prompt
+- [x] Hugging Face provider (Qwen3-4B, thinking off), paper prompt verbatim, Colab notebook
+      `experiments/notebooks/colab_run_pilot.ipynb` (research log, entry 8)
+- [ ] Push the branch; Ronita runs the notebook (needs a `GITHUB_TOKEN` Colab secret)
+- [ ] Analyse her results and compare with the laptop run
 - [ ] Prompt comparison on Ronita's 20 queries (later, local): A = our geo-paper prompt (+ citation
       reminder), B = the paper's prompt verbatim (Ronita's). Same model and settings otherwise; compare
       labels, citation rates and position profile. Also decide whether to keep the untested

@@ -514,6 +514,61 @@ beats slot only (slot + content −0.005 [−0.11, +0.11]). GEO-bench rank 1 is 
 
 ---
 
+## Entry 8, 2026-12-05: Colab notebook for Ronita's engine (built, run pending)
+
+**Goal:** rerun step 4 (random source order per answer, full text, Ronita's 20 queries, 5 answers each)
+with **Ronita's engine and prompt**, on her Colab GPU, using this repository's code so the same
+analysis (entry 7) applies unchanged.
+
+**Decisions (team, recorded in `DECISIONS.md`):** match her engine exactly rather than use a
+quantised Ollama version; keep her 20 queries; use the paper's prompt verbatim (her engine cites
+sentence by sentence with it; our citation reminder caused end-only citations). One run with her
+prompt only; the two-prompt comparison stays a separate experiment. [INFERENCE] The reason to prefer
+her engine is reliable sentence-level citations and the paper's setup, not her higher cite rate as such.
+
+**What was built:**
+- `HFProvider` / `HFConfig` in `src/geo_visibility/providers.py`: Hugging Face chat model on the GPU.
+  Defaults copied from her notebook (cells 3 and 7): `Qwen/Qwen3-4B`, float16, thinking off
+  (`enable_thinking=False` in the chat template, any `<think>` block removed), top_k 20; temperature,
+  top_p, seed and the 1,024-token cap come from each request. Records prompt and answer token counts,
+  the model revision (cache key), and `done_reason = "length"` when an answer is cut at the cap.
+  Optional T4 memory workaround from her notebook (`disable_sdpa_gqa`).
+- Protocol `geo-paper-verbatim` in the pilot: the paper's prompt exactly as in her notebook (cell 8),
+  "### Source i:" blocks, source text only. A test checks it is identical to her `build_prompt`.
+- `invalid_citations = "drop"` option: a citation such as `[6]` with 5 sources is ignored and counted
+  (`n_invalid_citations`) instead of stopping a long GPU run; an empty answer is recorded as citing
+  nothing. Default stays `"error"`. (Her run had 0 invalid citations in 90 answers.)
+- `scripts/run_pilot.py`: `--provider huggingface`, `--hf-model`, `--hf-dtype`, `--hf-top-k`,
+  `--hf-disable-sdpa-gqa`, `--invalid-citations`; provider, model and Hugging Face settings recorded
+  in the output. `scripts/analyze_permuted_run.py`: `--run`, `--dataset`, `--output-dir` overrides.
+- Configs: `experiments/configs/step4_permuted_hf.toml`, `experiments/configs/analyze_step4_hf.toml`.
+- Notebook `experiments/notebooks/colab_run_pilot.ipynb` (10 steps, explained for a reader who does
+  not know the code): GPU check (T4 workaround switched on automatically), clone the private repo
+  with a `GITHUB_TOKEN` Colab secret (never printed), install packages, download GEO-bench test at
+  the pinned revision `d60a5051…` and check its SHA-256 against the local copy, a one-answer smoke
+  test (cached and reused by the full run), the full run with results and answer cache on Google
+  Drive (resumes after a disconnect), and the step-4 analysis.
+
+**Checks done here (the real model cannot run in this workspace):** 81 tests pass, including fake
+tokenizer/model tests of every setting passed to `generate`, the verbatim-prompt identity, the
+cache reuse between the notebook's smoke test and the full run, and a command-line test of the
+Hugging Face path. A dry run of the full config on the real data with a fake model: 100 answers,
+settings recorded correctly, longest prompt ≈ 41,100 characters, invalid citations counted, and the
+analysis script reads the result.
+
+**Repository access (checked 2026-12-05, before any change of visibility):** the notebook now clones
+with a `GITHUB_TOKEN` secret if present and without one otherwise (public repo). At 22:16 the
+repository turned out to be already public on GitHub. Concerns found: the `testing` branch on GitHub contains the project dossier
+PDF (`miscc/P11_Research_Dossier.pdf`, which `DECISIONS.md` says must not be committed) and a PDF of
+the brief; the GEO paper PDF is in the history (commit `cd060ad`); teammates' branches
+(`ronita_geo_methods`, `dana_GEOtesting`) would become public too; and repository visibility is an
+open supervisor question. No API keys or tokens were found in the history.
+
+**Still to do:** push the branch (the notebook clones it); Ronita runs the notebook; results go to
+`experiments/results/step4-permuted-qwen3-4b-hf.json` and are compared with the laptop run (entry 7).
+
+---
+
 ## Running list of learnings and pitfalls
 
 - Verify the model read the whole prompt (Ollama's default context silently truncated it).
@@ -551,8 +606,8 @@ beats slot only (slot + content −0.005 [−0.11, +0.11]). GEO-bench rank 1 is 
 2. (Done, entries 6–7.) Permuted full-text run and its analysis. Still open: mxbai features on full
    text for these rows (needs Ollama on the laptop); recompute Ronita's model table with the
    within-query AUC.
-2b. Same run with Ronita's engine (Qwen/Qwen3-4B via Hugging Face, paper prompt, thinking off, full
-   text, random order, her 20 queries) on her Colab GPU; notebook to be built in our repo.
+2b. (Notebook built, entry 8.) Ronita runs `experiments/notebooks/colab_run_pilot.ipynb`; compare
+   her engine's slot effect and features with the laptop run.
 3. Prompt comparison on Ronita's 20 queries: A = our prompt, B = paper's prompt verbatim; also
    with vs without the injection-guard line.
 4. RAG variant (retrieve chunks from the query's own sources before generation).

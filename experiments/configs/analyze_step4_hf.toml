@@ -1,0 +1,22 @@
+# Analysis of the step-4 run with Ronita's engine (Qwen3-4B via Hugging Face, paper prompt).
+# Same analysis as analyze_step4.toml; only the input and output paths differ. No LLM calls.
+#
+#   PYTHONPATH=src python scripts/analyze_permuted_run.py --config experiments/configs/analyze_step4_hf.toml
+
+dataset_path = "data/raw/geo-bench/test.jsonl"
+run_path = "experiments/results/step4-permuted-qwen3-4b-hf.json"
+output_dir = "experiments/results/step4-analysis-qwen3-4b-hf"
+
+n_resamples = 2000
+seed = 20261205
+confidence = 0.95
+logreg_C = 1.0
+
+# Content features (computed on the full source text, which is what this engine read).
+content_features = ["query_overlap", "tfidf_sim", "log_words_full",
+                    "numbers_per100", "quotes_per100", "citephrases_per100"]
+
+# Robustness check: drop answers whose citations are a single group (mostly one marker at the
+# end, see research log entry 6) and answers that hit the output cap.
+robustness_drop_single_citation_group = true
+robustness_drop_capped = true

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import json
 import subprocess
 from datetime import datetime, timezone
@@ -18,10 +19,13 @@ sys.path.insert(0, str(REPOSITORY_ROOT / "src"))
 from geo_visibility.pilot import (  # noqa: E402
     MAX_GEO_BENCH_QUERIES,
     MAX_PILOT_QUERIES,
+    PAPER_PROTOCOLS,
     run_pilot,
 )
 from geo_visibility.providers import (  # noqa: E402
     CachedProvider,
+    HFConfig,
+    HFProvider,
     LLMRequest,
     OllamaConfig,
     OllamaProvider,
@@ -69,7 +73,7 @@ def main() -> None:
     parser.add_argument("--cache-dir", type=Path, help="Override cache_dir in the config")
     parser.add_argument(
         "--protocol",
-        choices=("standard", "geo-paper"),
+        choices=("standard", "geo-paper", "geo-paper-verbatim"),
         default="standard",
         help="Use the GEO paper's source-index citation prompt and sampling defaults",
     )
@@ -86,6 +90,24 @@ def main() -> None:
         help="Run only this query ID (useful for isolating a slow input row)",
     )
     parser.add_argument("--query-limit", type=int, help="Override the configured query limit")
+    parser.add_argument(
+        "--provider",
+        choices=("ollama", "huggingface"),
+        help="ollama (default; model from GEO_OLLAMA_MODEL) or huggingface (GPU, e.g. Colab)",
+    )
+    parser.add_argument("--hf-model", help="Hugging Face model id (default: config hf_model or Qwen/Qwen3-4B)")
+    parser.add_argument("--hf-dtype", help="torch dtype name for the Hugging Face model (default float16)")
+    parser.add_argument("--hf-top-k", type=int, help="top_k sampling for Hugging Face (default 20)")
+    parser.add_argument(
+        "--hf-disable-sdpa-gqa",
+        action="store_true",
+        help="T4 memory workaround for long prompts (from Ronita's notebook); not needed on L4/A100",
+    )
+    parser.add_argument(
+        "--invalid-citations",
+        choices=("error", "drop"),
+        help="error (default): stop on a citation like [6] with 5 sources; drop: ignore and count it",
+    )
     parser.add_argument(
         "--source-order",
         choices=("original", "permuted"),
@@ -162,14 +184,27 @@ def main() -> None:
             parser.error("--query-id cannot be combined with query_row_indices in the config")
         query_ids = [f"query-{int(row) + 1}" for row in row_indices]
     source_order = args.source_order or config.get("source_order", "original")
-    ollama_config = OllamaConfig.from_env()
+    provider_name = args.provider or config.get("provider", "ollama")
+    invalid_citations = args.invalid_citations or config.get("invalid_citations", "error")
+    hf_config = None
+    if provider_name == "ollama":
+        ollama_config = OllamaConfig.from_env()
+        model_name = ollama_config.model
+    else:
+        hf_config = HFConfig(
+            model_id=args.hf_model or config.get("hf_model", "Qwen/Qwen3-4B"),
+            dtype=args.hf_dtype or config.get("hf_dtype", "float16"),
+            top_k=args.hf_top_k if args.hf_top_k is not None else config.get("hf_top_k", 20),
+            disable_sdpa_gqa=args.hf_disable_sdpa_gqa or bool(config.get("hf_disable_sdpa_gqa", False)),
+        )
+        model_name = hf_config.model_id
     ollama_timeout_seconds = (
         args.ollama_timeout_seconds
         if args.ollama_timeout_seconds is not None
         else float(config.get("ollama_timeout_seconds", 600.0))
     )
     protocol = args.protocol
-    if args.no_max_output_tokens or protocol == "geo-paper":
+    if args.no_max_output_tokens or protocol in PAPER_PROTOCOLS:
         max_output_tokens = args.max_output_tokens
     elif args.max_output_tokens is not None:
         max_output_tokens = args.max_output_tokens
@@ -179,14 +214,14 @@ def main() -> None:
         args.temperature
         if args.temperature is not None
         else 0.7
-        if protocol == "geo-paper"
+        if protocol in PAPER_PROTOCOLS
         else float(config.get("temperature", 0.0))
     )
     top_p = (
         args.top_p
         if args.top_p is not None
         else None
-        if protocol == "geo-paper"
+        if protocol in PAPER_PROTOCOLS
         else float(config["top_p"])
         if "top_p" in config
         else None
@@ -195,29 +230,31 @@ def main() -> None:
         args.repetitions
         if args.repetitions is not None
         else 5
-        if protocol == "geo-paper"
+        if protocol in PAPER_PROTOCOLS
         else int(config.get("repetitions", 1))
     )
     source_char_limit = (
         args.source_char_limit
         if args.source_char_limit is not None
         else None
-        if protocol == "geo-paper"
+        if protocol in PAPER_PROTOCOLS
         else config.get("source_char_limit")
     )
-    provider = CachedProvider(
-        OllamaProvider(ollama_config, timeout_seconds=ollama_timeout_seconds),
-        cache_dir,
+    base_provider = (
+        OllamaProvider(ollama_config, timeout_seconds=ollama_timeout_seconds)
+        if provider_name == "ollama"
+        else HFProvider(hf_config)
     )
+    provider = CachedProvider(base_provider, cache_dir)
     query_limit = (
         args.query_limit
         if args.query_limit is not None
         else MAX_GEO_BENCH_QUERIES
-        if protocol == "geo-paper"
+        if protocol in PAPER_PROTOCOLS
         else int(config.get("query_limit", 24))
     )
     max_query_limit = (
-        MAX_GEO_BENCH_QUERIES if protocol == "geo-paper" else MAX_PILOT_QUERIES
+        MAX_GEO_BENCH_QUERIES if protocol in PAPER_PROTOCOLS else MAX_PILOT_QUERIES
     )
     if query_ids is not None:
         query_limit = len(query_ids)  # explicit selection; recorded for clarity
@@ -254,8 +291,10 @@ def main() -> None:
         "seed": int(config.get("seed", 20261104)),
         "temperature": temperature,
         "top_p": top_p,
-        "provider": "ollama",
-        "model": ollama_config.model,
+        "provider": provider_name,
+        "model": model_name,
+        "hf_config": asdict(hf_config) if hf_config is not None else None,
+        "invalid_citations": invalid_citations,
     }
     partial_output_path = output_path.with_name(output_path.name + ".partial")
     checkpoint_written = False
@@ -263,7 +302,7 @@ def main() -> None:
     def log_query_start(query: QueryExample, request: LLMRequest) -> None:
         is_cached = provider.is_cached(request)
         status = "cache hit" if is_cached else "generating"
-        source_count = min(len(query.sources), 5) if protocol == "geo-paper" else len(query.sources)
+        source_count = min(len(query.sources), 5) if protocol in PAPER_PROTOCOLS else len(query.sources)
         print(
             f"{status}: query {query.id} with {source_count} sources "
             f"(seed {request.seed}, {len(request.prompt)} prompt characters)",
@@ -304,7 +343,7 @@ def main() -> None:
         records, selected_query_ids, answers = run_pilot(
             queries=queries,
             provider=provider,
-            model=ollama_config.model,
+            model=model_name,
             query_limit=query_limit,
             seed=int(config.get("seed", 20261104)),
             temperature=temperature,
@@ -318,6 +357,7 @@ def main() -> None:
             citation_reminder=args.citation_reminder,
             source_order=source_order,
             query_ids=query_ids,
+            invalid_citations=invalid_citations,
             on_query_start=log_query_start,
             on_query_complete=save_checkpoint,
         )

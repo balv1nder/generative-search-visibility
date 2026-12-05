@@ -143,9 +143,16 @@ def _interval(a: float, low: float, high: float, digits: int = 2) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--run", help="Override run_path (e.g. a results file on Google Drive)")
+    parser.add_argument("--dataset", help="Override dataset_path")
+    parser.add_argument("--output-dir", help="Override output_dir")
     args = parser.parse_args()
     repo_root = Path(__file__).resolve().parents[1]
-    out = run(tomllib.loads(args.config.read_text(encoding="utf-8")), repo_root)
+    config = tomllib.loads(args.config.read_text(encoding="utf-8"))
+    for key, value in (("run_path", args.run), ("dataset_path", args.dataset), ("output_dir", args.output_dir)):
+        if value:
+            config[key] = value
+    out = run(config, repo_root)
     summary = out["summary"]
     pd.set_option("display.width", 200)
     for name, tables in out["results"].items():

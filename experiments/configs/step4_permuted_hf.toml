@@ -1,0 +1,41 @@
+# Step 4 with Ronita's engine: Qwen/Qwen3-4B via Hugging Face (float16, thinking off, top_k 20),
+# the GEO paper's prompt verbatim, full source text, a random source order per answer, on her
+# 20 queries. Meant for a Colab GPU: see experiments/notebooks/colab_run_pilot.ipynb.
+#
+# Cost: $0 API (Colab compute only). 20 queries x 5 answers = 100 generations.
+#
+# Command (from the repository root, on a machine with a GPU):
+#   python scripts/run_pilot.py --config experiments/configs/step4_permuted_hf.toml \
+#     --protocol geo-paper-verbatim --repetitions 5 --max-output-tokens 1024 --top-p 0.8
+# Temperature defaults to 0.7 for paper protocols. Add --hf-disable-sdpa-gqa on a T4.
+#
+# Differences from Ronita's own run, on purpose: full text instead of 2,500 characters, a random
+# order per answer instead of original + reversed, 5 answers per query instead of 3.
+
+dataset_path = "data/raw/geo-bench/test.jsonl"
+output_path = "experiments/results/step4-permuted-qwen3-4b-hf.json"
+cache_dir = ".llm_cache"
+seed = 20261205
+source_order = "permuted"
+
+provider = "huggingface"
+hf_model = "Qwen/Qwen3-4B"
+hf_dtype = "float16"
+hf_top_k = 20
+
+# A citation such as [6] with 5 sources is ignored and counted (n_invalid_citations) instead of
+# stopping a long GPU run. Ronita's run had 0 invalid citations in 90 answers.
+invalid_citations = "drop"
+
+query_row_indices = [978, 933, 859, 916, 127, 608, 856, 260, 147, 810,
+                     635, 972, 55, 61, 276, 285, 467, 554, 593, 994]
+
+[columns]
+query_id = ""
+query = "query"
+sources = "sources"
+source_id = ""
+source_text = "cleaned_text"
+source_text_fallback = "raw_text"
+source_title = ""
+source_url = "url"

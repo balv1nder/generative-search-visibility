@@ -18,7 +18,21 @@ from .schema import QueryExample
 MAX_PILOT_QUERIES = 50
 MAX_GEO_BENCH_QUERIES = 1000
 MAX_GEO_PAPER_SOURCES = 5
-PilotProtocol = Literal["standard", "geo-paper"]
+PilotProtocol = Literal["standard", "geo-paper", "geo-paper-verbatim"]
+# Protocols that use the GEO paper's inline [n] citation format (5 sources, parsed the same way).
+PAPER_PROTOCOLS = ("geo-paper", "geo-paper-verbatim")
+InvalidCitations = Literal["error", "drop"]
+
+# The GEO paper's answer prompt, word for word, exactly as in Ronita's notebook
+# (ronita_geo_hypotheses.ipynb, cell 8, copied from the paper's repository). Used by the
+# "geo-paper-verbatim" protocol. Do not edit: its value is that it matches the paper.
+GEO_PAPER_VERBATIM_PROMPT = """Write an accurate and concise answer for the given user question, using _only_ the provided summarized web search results. The answer should be correct, high-quality, and written by an expert using an unbiased and journalistic tone. The user's language of choice such as English, Français, Español, Deutsch, or 日本語 should be used. The answer should be informative, interesting, and engaging. The answer's logic and reasoning should be rigorous and defensible. Every sentence in the answer should be _immediately followed_ by an in-line citation to the search result(s). The cited search result(s) should fully support _all_ the information in the sentence. Search results need to be cited using [index]. When citing several search results, use [1][2][3] format rather than [1, 2, 3]. You can use multiple search results to respond comprehensively while avoiding irrelevant search results.
+
+Question: {query}
+
+Search Results:
+{source_text}
+"""
 # "original": sources shown in GEO-bench order (default, previous behaviour).
 # "permuted": a fresh random order for every answer, reproducible from (seed, query id,
 # sample). Separates the effect of prompt position from the source itself.
@@ -83,8 +97,18 @@ def build_answer_prompt(
         raise ValueError("citation_reminder is only supported with the geo-paper protocol")
     if source_char_limit is not None and source_char_limit < 1:
         raise ValueError("source_char_limit must be positive when provided")
-    if protocol not in ("standard", "geo-paper"):
+    if protocol not in ("standard", "geo-paper", "geo-paper-verbatim"):
         raise ValueError(f"unsupported pilot protocol: {protocol!r}")
+    if protocol == "geo-paper-verbatim":
+        # Same layout as Ronita's build_prompt: "### Source i:" blocks, text only (no title).
+        texts = [
+            source.text[:source_char_limit] if source_char_limit is not None else source.text
+            for source in query.sources[:MAX_GEO_PAPER_SOURCES]
+        ]
+        source_text = "\n\n".join(
+            "### Source " + str(index + 1) + ":\n" + text + "\n\n\n" for index, text in enumerate(texts)
+        )
+        return GEO_PAPER_VERBATIM_PROMPT.format(query=query.query, source_text=source_text)
     sources = [
         {
             "id": source.id,
@@ -224,7 +248,23 @@ def parse_attributions(response_text: str, valid_source_ids: set[str]) -> list[S
 def parse_geo_paper_attributions(
     response_text: str, source_ids: list[str]
 ) -> list[SentenceAttribution]:
-    """Parse inline [1]-style citations from the GEO-paper response format."""
+    """Parse inline [1]-style citations from the GEO-paper response format.
+
+    An index outside 1..len(source_ids) raises ValueError; see
+    ``parse_geo_paper_attributions_counting`` for the tolerant variant.
+    """
+    return parse_geo_paper_attributions_counting(response_text, source_ids, "error")[0]
+
+
+def parse_geo_paper_attributions_counting(
+    response_text: str, source_ids: list[str], invalid_citations: InvalidCitations = "error"
+) -> tuple[list[SentenceAttribution], int]:
+    """Like ``parse_geo_paper_attributions``, and also returns the number of invalid
+    citation markers (e.g. [6] with 5 sources). With ``invalid_citations="drop"`` such
+    markers are ignored and counted instead of stopping the run."""
+    if invalid_citations not in ("error", "drop"):
+        raise ValueError(f"unsupported invalid_citations: {invalid_citations!r}")
+    n_invalid = 0
     attributions: list[SentenceAttribution] = []
     citation_groups = re.compile(r"(?:\s*\[\d+\])+")
     cursor = 0
@@ -236,10 +276,13 @@ def parse_geo_paper_attributions(
             {index for index in citation_indices if not 1 <= index <= len(source_ids)}
         )
         if unknown_indices:
-            raise ValueError(
-                f"response cites unknown source indices: {unknown_indices}; "
-                f"response excerpt: {_response_excerpt(response_text)}"
-            )
+            if invalid_citations == "error":
+                raise ValueError(
+                    f"response cites unknown source indices: {unknown_indices}; "
+                    f"response excerpt: {_response_excerpt(response_text)}"
+                )
+            n_invalid += sum(1 for index in citation_indices if not 1 <= index <= len(source_ids))
+            citation_indices = [index for index in citation_indices if 1 <= index <= len(source_ids)]
         sentence_text = response_text[cursor : match.start()].strip()
         if sentence_text:
             attributions.append(
@@ -259,11 +302,13 @@ def parse_geo_paper_attributions(
             if sentence.strip()
         )
     if not attributions:
+        if invalid_citations == "drop":
+            return [], n_invalid  # empty answer: recorded as citing nothing, run continues
         raise ValueError(
             "LLM response must contain at least one non-empty answer line; "
             f"response excerpt: {_response_excerpt(response_text)}"
         )
-    return attributions
+    return attributions, n_invalid
 
 
 def run_pilot(
@@ -283,6 +328,7 @@ def run_pilot(
     citation_reminder: bool = False,
     source_order: SourceOrder = "original",
     query_ids: Sequence[str] | None = None,
+    invalid_citations: InvalidCitations = "error",
     on_query_start: Callable[[QueryExample, LLMRequest], None] | None = None,
     on_query_complete: (
         Callable[
@@ -298,10 +344,12 @@ def run_pilot(
         raise ValueError("num_ctx must be greater than zero")
     if repetitions < 1:
         raise ValueError("repetitions must be greater than zero")
-    if protocol not in ("standard", "geo-paper"):
+    if protocol not in ("standard", *PAPER_PROTOCOLS):
         raise ValueError(f"unsupported pilot protocol: {protocol!r}")
     if citation_reminder and protocol != "geo-paper":
         raise ValueError("citation_reminder is only supported with the geo-paper protocol")
+    if invalid_citations not in ("error", "drop"):
+        raise ValueError(f"unsupported invalid_citations: {invalid_citations!r}")
     if source_order not in ("original", "permuted"):
         raise ValueError(f"unsupported source order: {source_order!r}")
     return _run_pilot_samples(
@@ -321,6 +369,7 @@ def run_pilot(
         citation_reminder=citation_reminder,
         source_order=source_order,
         query_ids=query_ids,
+        invalid_citations=invalid_citations,
         on_query_start=on_query_start,
         on_query_complete=on_query_complete,
     )
@@ -343,6 +392,7 @@ def _run_pilot_samples(
     citation_reminder: bool,
     source_order: SourceOrder,
     query_ids: Sequence[str] | None,
+    invalid_citations: InvalidCitations,
     on_query_start: Callable[[QueryExample, LLMRequest], None] | None,
     on_query_complete: (
         Callable[[list[dict[str, object]], list[str], list[dict[str, object]]], None]
@@ -360,7 +410,7 @@ def _run_pilot_samples(
     for query in selected:
         sources = (
             query.sources[:MAX_GEO_PAPER_SOURCES]
-            if protocol == "geo-paper"
+            if protocol in PAPER_PROTOCOLS
             else query.sources
         )
         source_ids = [source.id for source in sources]
@@ -396,11 +446,13 @@ def _run_pilot_samples(
             if on_query_start is not None:
                 on_query_start(query, request)
             response = provider.generate(request)
-            attributions = (
-                parse_attributions(response.text, set(source_ids))
-                if protocol == "standard"
-                else parse_geo_paper_attributions(response.text, shown_ids)
-            )
+            n_invalid_citations = 0
+            if protocol == "standard":
+                attributions = parse_attributions(response.text, set(source_ids))
+            else:
+                attributions, n_invalid_citations = parse_geo_paper_attributions_counting(
+                    response.text, shown_ids, invalid_citations
+                )
             missing_citations = [
                 index
                 for index, sentence in enumerate(attributions, start=1)
@@ -443,6 +495,7 @@ def _run_pilot_samples(
                     "eval_count": response.eval_count,
                     "done_reason": response.done_reason,
                     "hit_output_cap": response.done_reason == "length",
+                    "n_invalid_citations": n_invalid_citations,
                 }
             )
             scores = score_impressions(attributions, source_ids)

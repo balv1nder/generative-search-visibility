@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import os
 import urllib.error
 import urllib.request
@@ -168,6 +169,107 @@ class OllamaProvider:
             prompt_eval_count=body.get("prompt_eval_count"),
             eval_count=body.get("eval_count"),
             done_reason=body.get("done_reason"),
+        )
+
+
+THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.S)
+
+
+@dataclass(frozen=True)
+class HFConfig:
+    """Settings for a Hugging Face chat model. Defaults = Ronita's engine
+    (ronita_geo_hypotheses.ipynb, cells 3 and 7): Qwen/Qwen3-4B in float16, thinking off,
+    top_k 20. Temperature, top_p, seed and max new tokens come from each LLMRequest."""
+
+    model_id: str = "Qwen/Qwen3-4B"
+    dtype: str = "float16"
+    top_k: int | None = 20
+    enable_thinking: bool = False
+    device_map: str = "auto"
+    default_max_new_tokens: int = 1024  # used when a request sets no cap; HF always needs one
+    # Ronita's T4 workaround (from Dana): disables grouped-query attention inside SDPA so long
+    # prompts fit in T4 memory. Not needed on L4/A100.
+    disable_sdpa_gqa: bool = False
+
+
+class HFProvider:
+    """Runs a Hugging Face chat model on the local GPU (Colab). ``tokenizer`` and ``model``
+    can be passed in (tests, or reusing an already loaded model)."""
+
+    def __init__(self, config: HFConfig = HFConfig(), tokenizer=None, model=None, torch_module=None):
+        self.config = config
+        if torch_module is None:
+            import torch as torch_module  # imported only when this provider is used
+        self.torch = torch_module
+        if tokenizer is None or model is None:
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+
+            tokenizer = tokenizer or AutoTokenizer.from_pretrained(config.model_id)
+            model = model or AutoModelForCausalLM.from_pretrained(
+                config.model_id, dtype=getattr(torch_module, config.dtype), device_map=config.device_map
+            )
+        self.tokenizer = tokenizer
+        self.model = model
+        self.model.eval()
+        if config.disable_sdpa_gqa:
+            try:
+                import transformers.integrations.sdpa_attention as sdpa_module
+
+                sdpa_module.use_gqa_in_sdpa = lambda *args, **kwargs: False
+            except Exception:  # older/newer transformers without this hook
+                pass
+
+    def _revision(self) -> str | None:
+        return getattr(getattr(self.model, "config", None), "_commit_hash", None)
+
+    def cache_identity(self) -> dict[str, object]:
+        return {
+            "provider": "huggingface",
+            "model": self.config.model_id,
+            "revision": self._revision(),
+            "dtype": self.config.dtype,
+            "top_k": self.config.top_k,
+            "enable_thinking": self.config.enable_thinking,
+        }
+
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        if request.model != self.config.model_id:
+            raise ValueError("request model must match the configured Hugging Face model id")
+        if request.response_format is not None:
+            raise ValueError("HFProvider does not support constrained response formats")
+        max_new_tokens = request.max_output_tokens or self.config.default_max_new_tokens
+        text = self.tokenizer.apply_chat_template(
+            [{"role": "user", "content": request.prompt}],
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=self.config.enable_thinking,
+        )
+        inputs = self.tokenizer(text, return_tensors="pt").to(self.model.device)
+        generation: dict[str, object] = {"max_new_tokens": max_new_tokens, "do_sample": request.temperature > 0}
+        if request.temperature > 0:
+            generation["temperature"] = request.temperature
+            if request.top_p is not None:
+                generation["top_p"] = request.top_p
+            if self.config.top_k is not None:
+                generation["top_k"] = self.config.top_k
+        self.torch.manual_seed(request.seed if request.seed is not None else 0)
+        with self.torch.no_grad():
+            output = self.model.generate(**inputs, **generation)
+        prompt_tokens = int(inputs["input_ids"].shape[1])
+        new_tokens = output[0][prompt_tokens:]
+        answer = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
+        answer = THINK_BLOCK_RE.sub("", answer).strip()
+        n_new = int(len(new_tokens))
+        last = int(new_tokens[-1]) if n_new else None
+        hit_cap = n_new >= max_new_tokens and last != getattr(self.tokenizer, "eos_token_id", None)
+        return LLMResponse(
+            text=answer,
+            model=self.config.model_id,
+            provider="huggingface",
+            provider_version=self._revision(),
+            prompt_eval_count=prompt_tokens,
+            eval_count=n_new,
+            done_reason="length" if hit_cap else "stop",
         )
 
 

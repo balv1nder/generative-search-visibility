@@ -197,6 +197,19 @@ and the all-features LOQO baseline (0.673). Add models as extra `[[models]]` blo
 Each has a config in `experiments/configs/`. All results and their interpretation are recorded in
 [`reports/research-log.md`](reports/research-log.md).
 
+## Running on a GPU (Colab) with a Hugging Face model
+
+`experiments/notebooks/colab_run_pilot.ipynb` runs the step-4 pilot with Ronita's engine
+(`Qwen/Qwen3-4B`, thinking off, the GEO paper's prompt verbatim, full text, random order per
+answer) and then the step-4 analysis. Open it in Colab with a GPU runtime, add a `GITHUB_TOKEN`
+secret (the repo is private), and run the cells top to bottom; results and the answer cache are
+saved to Google Drive. The same run from a terminal on any GPU machine:
+
+```sh
+python scripts/run_pilot.py --config experiments/configs/step4_permuted_hf.toml \
+  --protocol geo-paper-verbatim --repetitions 5 --max-output-tokens 1024 --top-p 0.8
+```
+
 Run focused tests with:
 
 ```sh
