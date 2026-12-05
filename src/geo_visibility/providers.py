@@ -22,6 +22,7 @@ class LLMRequest:
     seed: int | None = None
     response_format: str | dict[str, object] | None = None
     max_output_tokens: int | None = None
+    num_ctx: int | None = None
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,8 @@ class LLMResponse:
     model: str
     provider: str
     provider_version: str | None = None
+    prompt_eval_count: int | None = None
+    eval_count: int | None = None
 
 
 class LLMProvider(Protocol):
@@ -110,6 +113,8 @@ class OllamaProvider:
             raise ValueError("request model must match the configured Ollama model tag")
         if request.max_output_tokens is not None and request.max_output_tokens < 1:
             raise ValueError("max_output_tokens must be greater than zero")
+        if request.num_ctx is not None and request.num_ctx < 1:
+            raise ValueError("num_ctx must be greater than zero")
         model_digest = self._resolve_model_digest()
         options: dict[str, object] = {"temperature": request.temperature}
         if request.top_p is not None:
@@ -118,6 +123,8 @@ class OllamaProvider:
             options["seed"] = request.seed
         if request.max_output_tokens is not None:
             options["num_predict"] = request.max_output_tokens
+        if request.num_ctx is not None:
+            options["num_ctx"] = request.num_ctx
         payload_value: dict[str, object] = {
             "model": request.model,
             "prompt": request.prompt,
@@ -155,6 +162,8 @@ class OllamaProvider:
             model=returned_model,
             provider="ollama",
             provider_version=model_digest,
+            prompt_eval_count=body.get("prompt_eval_count"),
+            eval_count=body.get("eval_count"),
         )
 
 

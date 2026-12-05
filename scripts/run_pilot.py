@@ -15,7 +15,11 @@ from typing import Mapping
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "src"))
 
-from geo_visibility.pilot import run_pilot  # noqa: E402
+from geo_visibility.pilot import (  # noqa: E402
+    MAX_GEO_BENCH_QUERIES,
+    MAX_PILOT_QUERIES,
+    run_pilot,
+)
 from geo_visibility.providers import (  # noqa: E402
     CachedProvider,
     LLMRequest,
@@ -64,6 +68,20 @@ def main() -> None:
     parser.add_argument("--output", type=Path, help="Override output_path in the config")
     parser.add_argument("--cache-dir", type=Path, help="Override cache_dir in the config")
     parser.add_argument(
+        "--protocol",
+        choices=("standard", "geo-paper"),
+        default="standard",
+        help="Use the GEO paper's source-index citation prompt and sampling defaults",
+    )
+    parser.add_argument(
+        "--citation-reminder",
+        action="store_true",
+        help=(
+            "geo-paper only: repeat the question and citation rule after the search "
+            "results (a deviation from the paper's prompt; recorded in the output)"
+        ),
+    )
+    parser.add_argument(
         "--query-id",
         help="Run only this query ID (useful for isolating a slow input row)",
     )
@@ -86,9 +104,32 @@ def main() -> None:
     parser.add_argument(
         "--max-output-tokens",
         type=int,
-        help="Maximum tokens generated per answer (default: config value or 512)",
+        help="Maximum tokens generated per answer",
+    )
+    parser.add_argument(
+        "--num-ctx",
+        type=int,
+        help="Ollama context window size in tokens; records prompt_eval_count for verification",
+    )
+    parser.add_argument(
+        "--no-max-output-tokens",
+        action="store_true",
+        help="Do not set a maximum generated-token count",
+    )
+    parser.add_argument("--temperature", type=float, help="Override generation temperature")
+    parser.add_argument("--top-p", type=float, help="Override top-p sampling")
+    parser.add_argument(
+        "--repetitions",
+        type=int,
+        help="Responses per query (defaults to 5 for geo-paper, otherwise 1)",
     )
     args = parser.parse_args()
+    if args.max_output_tokens is not None and args.no_max_output_tokens:
+        parser.error("--max-output-tokens and --no-max-output-tokens are mutually exclusive")
+    if args.num_ctx is not None and args.num_ctx < 1:
+        parser.error("--num-ctx must be greater than zero")
+    if args.citation_reminder and args.protocol != "geo-paper":
+        parser.error("--citation-reminder requires --protocol geo-paper")
     with args.config.open("rb") as file:
         config = tomllib.load(file)
 
@@ -110,10 +151,42 @@ def main() -> None:
         if args.ollama_timeout_seconds is not None
         else float(config.get("ollama_timeout_seconds", 600.0))
     )
-    max_output_tokens = (
-        args.max_output_tokens
-        if args.max_output_tokens is not None
-        else int(config.get("max_output_tokens", 512))
+    protocol = args.protocol
+    if args.no_max_output_tokens or protocol == "geo-paper":
+        max_output_tokens = args.max_output_tokens
+    elif args.max_output_tokens is not None:
+        max_output_tokens = args.max_output_tokens
+    else:
+        max_output_tokens = int(config.get("max_output_tokens", 512))
+    temperature = (
+        args.temperature
+        if args.temperature is not None
+        else 0.7
+        if protocol == "geo-paper"
+        else float(config.get("temperature", 0.0))
+    )
+    top_p = (
+        args.top_p
+        if args.top_p is not None
+        else None
+        if protocol == "geo-paper"
+        else float(config["top_p"])
+        if "top_p" in config
+        else None
+    )
+    repetitions = (
+        args.repetitions
+        if args.repetitions is not None
+        else 5
+        if protocol == "geo-paper"
+        else int(config.get("repetitions", 1))
+    )
+    source_char_limit = (
+        args.source_char_limit
+        if args.source_char_limit is not None
+        else None
+        if protocol == "geo-paper"
+        else config.get("source_char_limit")
     )
     provider = CachedProvider(
         OllamaProvider(ollama_config, timeout_seconds=ollama_timeout_seconds),
@@ -122,7 +195,12 @@ def main() -> None:
     query_limit = (
         args.query_limit
         if args.query_limit is not None
+        else MAX_GEO_BENCH_QUERIES
+        if protocol == "geo-paper"
         else int(config.get("query_limit", 24))
+    )
+    max_query_limit = (
+        MAX_GEO_BENCH_QUERIES if protocol == "geo-paper" else MAX_PILOT_QUERIES
     )
     commit = subprocess.run(
         ["git", "rev-parse", "HEAD"],
@@ -143,18 +221,18 @@ def main() -> None:
         "git_commit": commit,
         "dataset_path": str(dataset_path.resolve()),
         "git_worktree_dirty": bool(git_status.strip()),
+        "protocol": protocol,
+        "citation_reminder": args.citation_reminder,
         "query_limit": query_limit,
+        "repetitions": repetitions,
         "max_input_rows": args.max_input_rows,
-        "source_char_limit": (
-            args.source_char_limit
-            if args.source_char_limit is not None
-            else config.get("source_char_limit")
-        ),
+        "source_char_limit": source_char_limit,
         "max_output_tokens": max_output_tokens,
+        "num_ctx": args.num_ctx,
         "ollama_timeout_seconds": ollama_timeout_seconds,
         "seed": int(config.get("seed", 20261104)),
-        "temperature": float(config.get("temperature", 0.0)),
-        "top_p": float(config["top_p"]) if "top_p" in config else None,
+        "temperature": temperature,
+        "top_p": top_p,
         "provider": "ollama",
         "model": ollama_config.model,
     }
@@ -164,9 +242,10 @@ def main() -> None:
     def log_query_start(query: QueryExample, request: LLMRequest) -> None:
         is_cached = provider.is_cached(request)
         status = "cache hit" if is_cached else "generating"
+        source_count = min(len(query.sources), 5) if protocol == "geo-paper" else len(query.sources)
         print(
-            f"{status}: query {query.id} with {len(query.sources)} sources "
-            f"({len(request.prompt)} prompt characters)",
+            f"{status}: query {query.id} with {source_count} sources "
+            f"(seed {request.seed}, {len(request.prompt)} prompt characters)",
             flush=True,
         )
 
@@ -200,14 +279,15 @@ def main() -> None:
             model=ollama_config.model,
             query_limit=query_limit,
             seed=int(config.get("seed", 20261104)),
-            temperature=float(config.get("temperature", 0.0)),
-            top_p=float(config["top_p"]) if "top_p" in config else None,
-            source_char_limit=(
-                args.source_char_limit
-                if args.source_char_limit is not None
-                else config.get("source_char_limit")
-            ),
+            temperature=temperature,
+            top_p=top_p,
+            source_char_limit=source_char_limit,
             max_output_tokens=max_output_tokens,
+            num_ctx=args.num_ctx,
+            protocol=protocol,
+            repetitions=repetitions,
+            max_query_limit=max_query_limit,
+            citation_reminder=args.citation_reminder,
             on_query_start=log_query_start,
             on_query_complete=save_checkpoint,
         )

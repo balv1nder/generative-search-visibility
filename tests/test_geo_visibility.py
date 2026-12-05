@@ -16,7 +16,13 @@ from geo_visibility.metrics import (
     paired_visibility_changes,
     score_impressions,
 )
-from geo_visibility.pilot import parse_attributions, run_pilot, select_pilot_queries
+from geo_visibility.pilot import (
+    build_answer_prompt,
+    parse_attributions,
+    parse_geo_paper_attributions,
+    run_pilot,
+    select_pilot_queries,
+)
 from geo_visibility.providers import (
     CachedProvider,
     LLMRequest,
@@ -162,6 +168,76 @@ class PilotTests(unittest.TestCase):
         self.assertTrue(all(query.sources for query in first))
         with self.assertRaisesRegex(ValueError, "between 1 and 50"):
             select_pilot_queries(queries, 51, 7)
+        self.assertEqual(len(select_pilot_queries(queries, 51, 7, max_limit=1000)), 3)
+
+    def test_geo_paper_prompt_includes_full_text_and_indexed_inline_citation_rules(self) -> None:
+        query = QueryExample(
+            "q1",
+            "Question?",
+            (
+                SourceDocument("d1", "Full source text.", title="First"),
+                SourceDocument("d2", "Second source."),
+                SourceDocument("d3", "Third source."),
+                SourceDocument("d4", "Fourth source."),
+                SourceDocument("d5", "Fifth source."),
+                SourceDocument("d6", "Sixth source."),
+            ),
+        )
+        prompt = build_answer_prompt(query, protocol="geo-paper")
+        self.assertIn("[1] First\nFull source text.", prompt)
+        self.assertIn("[2]\nSecond source.", prompt)
+        self.assertIn("[5]\nFifth source.", prompt)
+        self.assertNotIn("[6]", prompt)
+        self.assertIn("Do not return JSON", prompt)
+        self.assertNotIn('"sentences"', prompt)
+
+    def test_geo_paper_parser_maps_inline_indices_to_source_ids(self) -> None:
+        attributions = parse_geo_paper_attributions(
+            "First sentence. [1][2]\nUncited sentence.",
+            ["d1", "d2"],
+        )
+        self.assertEqual(attributions[0].source_ids, ("d1", "d2"))
+        self.assertEqual(attributions[1].source_ids, ())
+        with self.assertRaisesRegex(ValueError, "unknown source indices"):
+            parse_geo_paper_attributions("Claim. [3]", ["d1", "d2"])
+
+    def test_geo_paper_repetitions_use_distinct_seeds_and_paper_response_format(self) -> None:
+        class PaperFormatProvider:
+            def __init__(self) -> None:
+                self.requests: list[LLMRequest] = []
+
+            def generate(self, request: LLMRequest) -> LLMResponse:
+                self.requests.append(request)
+                return LLMResponse(
+                    text="Answer from this source. [1]",
+                    model=request.model,
+                    provider="fake",
+                )
+
+        provider = PaperFormatProvider()
+        query = QueryExample(
+            "q1",
+            "Question?",
+            (SourceDocument("d1", "Full source text."),),
+        )
+        records, selected, answers = run_pilot(
+            [query],
+            provider,
+            "test-model",
+            query_limit=1,
+            seed=19,
+            temperature=0.7,
+            protocol="geo-paper",
+            repetitions=5,
+        )
+        self.assertEqual(selected, ["q1"])
+        self.assertEqual(len(provider.requests), 5)
+        self.assertEqual([request.seed for request in provider.requests], [19, 20, 21, 22, 23])
+        self.assertTrue(all(request.response_format is None for request in provider.requests))
+        self.assertTrue(all(request.temperature == 0.7 for request in provider.requests))
+        self.assertEqual(len(records), 5)
+        self.assertEqual(len(answers), 5)
+        self.assertEqual([record["sample_index"] for record in records], [1, 2, 3, 4, 5])
 
     def test_response_parser_rejects_unknown_source(self) -> None:
         with self.assertRaisesRegex(ValueError, "unknown source IDs"):
@@ -208,7 +284,8 @@ class PilotTests(unittest.TestCase):
                 b'{"models":[{"name":"chosen:tag","digest":"sha256:abc"}]}'
             ),
             BytesIO(
-                b'{"model":"chosen:tag","response":"answer","created_at":"now"}'
+                b'{"model":"chosen:tag","response":"answer","prompt_eval_count":17,'
+                b'"eval_count":3,"created_at":"now"}'
             ),
         ]
         config = OllamaConfig("http://ollama.test", "chosen:tag")
@@ -229,9 +306,12 @@ class PilotTests(unittest.TestCase):
                     seed=4,
                     response_format=response_schema,
                     max_output_tokens=128,
+                    num_ctx=16384,
                 )
             )
         self.assertEqual(response.provider_version, "sha256:abc")
+        self.assertEqual(response.prompt_eval_count, 17)
+        self.assertEqual(response.eval_count, 3)
         self.assertEqual(urlopen.call_count, 2)
         generation_request = urlopen.call_args_list[1].args[0]
         self.assertEqual(generation_request.full_url, "http://ollama.test/api/generate")
@@ -241,6 +321,7 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(payload["options"]["top_p"], 0.8)
         self.assertEqual(payload["options"]["seed"], 4)
         self.assertEqual(payload["options"]["num_predict"], 128)
+        self.assertEqual(payload["options"]["num_ctx"], 16384)
         self.assertEqual(
             [call.kwargs["timeout"] for call in urlopen.call_args_list], [321.5, 321.5]
         )
@@ -395,6 +476,104 @@ class PilotTests(unittest.TestCase):
             self.assertEqual(len(partial_result["answers"]), 1)
             self.assertEqual(len(partial_result["records"]), 1)
             self.assertFalse(output.exists())
+
+    def test_paper_protocol_cli_uses_paper_aligned_defaults(self) -> None:
+        class FakeOllama:
+            def __init__(self) -> None:
+                self.requests: list[LLMRequest] = []
+
+            def cache_identity(self) -> dict[str, str]:
+                return {"provider": "fake-ollama"}
+
+            def generate(self, request: LLMRequest) -> LLMResponse:
+                self.requests.append(request)
+                return LLMResponse(
+                    text="Supported answer. [1]",
+                    model=request.model,
+                    provider="ollama",
+                    prompt_eval_count=123,
+                    eval_count=8,
+                )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dataset = root / "tiny.jsonl"
+            dataset.write_text(
+                json.dumps(
+                    {
+                        "query": "Question?",
+                        "sources": [{"id": "d1", "text": "Full source text."}],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            output = root / "result.json"
+            config = root / "pilot.toml"
+            config.write_text(
+                f"dataset_path = {json.dumps(str(dataset))}\n"
+                f"output_path = {json.dumps(str(output))}\n"
+                f"cache_dir = {json.dumps(str(root / 'cache'))}\n"
+                "seed = 19\n"
+                "[columns]\n"
+                'query_id = ""\n'
+                'query = "query"\n'
+                'sources = "sources"\n'
+                'source_id = "id"\n'
+                'source_text = "text"\n',
+                encoding="utf-8",
+            )
+            fake_ollama = FakeOllama()
+            args = [
+                "run_pilot.py",
+                "--config",
+                str(config),
+                "--protocol",
+                "geo-paper",
+                "--query-limit",
+                "1",
+                "--num-ctx",
+                "16384",
+            ]
+            with (
+                patch("scripts.run_pilot.OllamaProvider", return_value=fake_ollama),
+                patch.dict(os.environ, {"GEO_OLLAMA_MODEL": "fake-model"}),
+                patch.object(sys, "argv", args),
+                redirect_stdout(StringIO()),
+            ):
+                run_pilot_cli.main()
+            result = json.loads(output.read_text(encoding="utf-8"))
+
+        self.assertEqual(result["protocol"], "geo-paper")
+        self.assertEqual(result["temperature"], 0.7)
+        self.assertIsNone(result["top_p"])
+        self.assertEqual(result["repetitions"], 5)
+        self.assertIsNone(result["source_char_limit"])
+        self.assertIsNone(result["max_output_tokens"])
+        self.assertEqual(result["num_ctx"], 16384)
+        self.assertEqual(len(result["records"]), 5)
+        self.assertEqual(result["answers"][0]["prompt_eval_count"], 123)
+        self.assertEqual(result["answers"][0]["eval_count"], 8)
+        self.assertEqual(result["records"][0]["num_ctx"], 16384)
+        self.assertEqual(result["records"][0]["prompt_eval_count"], 123)
+        self.assertTrue(
+            all(request.response_format is None for request in fake_ollama.requests)
+        )
+        self.assertTrue(
+            all(request.temperature == 0.7 for request in fake_ollama.requests)
+        )
+        self.assertTrue(all(request.top_p is None for request in fake_ollama.requests))
+        self.assertTrue(
+            all(request.max_output_tokens is None for request in fake_ollama.requests)
+        )
+        self.assertTrue(all(request.num_ctx == 16384 for request in fake_ollama.requests))
+        self.assertIn("Full source text.", fake_ollama.requests[0].prompt)
+        self.assertTrue(
+            all(
+                request.seed == 19 + index
+                for index, request in enumerate(fake_ollama.requests)
+            )
+        )
 
     def test_pilot_requests_schema_constrained_known_citations(self) -> None:
         query = QueryExample(
