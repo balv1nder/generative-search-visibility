@@ -13,7 +13,7 @@ Conventions:
 
 ---
 
-## Current state (updated 2026-12-05, after entry 5)
+## Current state (updated 2026-12-05, after entry 7)
 
 **Question [BRIEF]:** for a (query, source) pair, can we predict whether the generative engine cites
 the source, and which properties drive it?
@@ -33,10 +33,20 @@ queries with sources reversed), turned into 100 labelled (query, source) pairs; 
 | Same model with mxbai_top3 instead of MiniLM | AUC 0.696 [0.57, 0.85], +0.023 [−0.04, +0.07] | Not established |
 | Professor's pair-embedding classifier, best variant (PCA 20 + position) | AUC 0.734 [0.63, 0.85], +0.061 [−0.05, +0.17] | Not established; unstable across settings |
 | Same classifier, pair vector only (PCA 5 / 10 / 20) | AUC 0.516 / 0.558 / 0.713 | Mostly encodes query topic (entry 5) |
+| **Step 4 (our pipeline, random order, full text): cite rate by prompt slot 1→5** | 0.80, 0.65, 0.55, 0.46, 0.51; by GEO-bench rank flat (0.58–0.61) | Position effect is the slot (entries 6–7) |
+| Step 4 citation style | 45/100 answers have a single citation group (36 at the end) | Caveat for WC/PAWC |
+| Step 4: slot 1 vs later slots | 0.80 vs 0.46–0.65; every difference's 95% interval excludes 0 | **Established** (entry 7) |
+| Step 4: GEO-bench rank under random order | cite rate 0.58–0.61, differences ≈ 0 | **No effect** (entry 7) |
+| Step 4: within-query AUC, slot only / slot + content | 0.642 [0.53, 0.74] / 0.667 [0.57, 0.75], +0.025 [−0.01, +0.06] | Content adds little; not established |
+| Method: pooled LOQO AUC | biased by between-query citation rates (rank-only scored 0.24) | **Use within-query AUC** (entry 7) |
 
 Brackets = 95% query-bootstrap intervals (entry 4).
 
-**One-sentence takeaway [INFERENCE]:** a stronger embedding model with chunking clearly beats the
+**Headline from our own run (entries 6–7) [INFERENCE]:** with the source order randomised for every
+answer, a source's prompt slot decides much of whether it is cited (80% in slot 1 vs 46–65% later),
+while its original search rank no longer matters; relevance adds only a weak signal on top.
+
+**Earlier takeaway (Ronita's data) [INFERENCE]:** a stronger embedding model with chunking clearly beats the
 small MiniLM model, but with 20 queries we cannot yet tell whether it beats plain word matching
 (TF-IDF) or improves the combined model; that needs more queries. Feeding the whole pair embedding
 to a classifier (the supervisor's suggestion) does not beat the hand-made model either: compressed to
@@ -321,7 +331,7 @@ inside the training folds (nested cross-validation); and, above all, more querie
 
 ---
 
-## Entry 6, 2026-12-05: step 4 setup, random source order on full text (run pending)
+## Entry 6, 2026-12-05: step 4, random source order on full text
 
 **Goal:** the supervisor asked to fix the position issue with random orders, not only reversal.
 Earlier results also showed that 20 queries with sources cut to 2,500 characters are too little to
@@ -383,7 +393,124 @@ fixed. Partial output kept as
 **Learning:** an uncapped generation can hang a whole run; always set an output cap and record
 whether it was hit.
 
-**Attempt 2 (cap 1,024):** pending.
+**Attempt 2 (cap 1,024), completed** (`experiments/results/step4-permuted-qwen2.5-3b.json`, commit
+`52cc79e`; "dirty" only because `docs/literature/GEO_paper.pdf` is untracked). 100 answers, 500
+(answer, source) records, about 55 minutes on the laptop.
+- Stopping: 99 answers `stop`, 1 `length` (query-609 answer 5, the same answer that hung attempt 1;
+  it repeats the "Pro 1 / Pro 2" arguments and is cut mid-sentence), supporting the runaway reading.
+  Other answers: median 158 output tokens, max 481.
+- Summary printed by the run: `cited_rate` 0.594, mean WC 0.188, mean PAWC 0.161.
+- Sources cited per answer: mean 2.97; 1 source in 22 answers, 2 in 21, 3 in 20, 4 in 12, all 5 in
+  25. Every answer cites at least one source.
+- Comparison: our earlier reminder run (rows 0–11, original order) `cited_rate` 0.407; Ronita's
+  run on the same 20 queries (Qwen3-4B, paper prompt, 2,500 characters) 3.53 sources per answer,
+  i.e. 0.707.
+- Per-query cite rate ranges from 0.24 to 0.92.
+
+**Citation style issue (measurement caveat):** 45 of 100 answers contain a single citation group;
+in 36 the group is at the very end ("… renew your license plate. [5]"). This is the side effect of
+the citation reminder already noted in November. Such answers cite fewer sources, and because the
+parser credits all text before a citation group to it, their WC/PAWC are inflated (median share of
+answer words attributed to some source = 1.0). [INFERENCE] The binary label "was this source cited
+in this answer" remains usable (the final group names the sources the model chose); word-count
+scores should be treated with caution.
+
+**Main finding: citation follows the prompt slot, not the source.**
+
+| | Slot 1 | Slot 2 | Slot 3 | Slot 4 | Slot 5 |
+|---|---|---|---|---|---|
+| Cite rate by slot shown in the prompt | 0.80 | 0.65 | 0.55 | 0.46 | 0.51 |
+| Cite rate by GEO-bench rank | 0.58 | 0.59 | 0.61 | 0.59 | 0.60 |
+
+With a fresh random order per answer, the original search rank carries no signal, while the slot a
+source is shown in does: first slot 80%, fourth slot 46%. This is the supervisor's random-permutation
+test; it confirms Ronita's reversal result (H2) with a different model and prompt. [INFERENCE] The
+position effect is caused by prompt position itself, not by source quality or Google ranking.
+(No intervals yet; to be added in the analysis step.)
+
+**Next:** analysis rows per (answer, source) with the slot; label = cited in this answer; LOQO as
+before; robustness check without the 45 single-group answers.
+
+---
+
+## Entry 7, 2026-12-05: analysis of the step-4 run (no LLM calls)
+
+**Goal:** turn the step-4 run (entry 6) into analysis data and answer: is the slot effect real, does
+the GEO-bench rank still matter, do content features predict citation once the slot is known, and
+the supervisor's extra questions.
+
+**Method:**
+- One row per (answer, source): 100 answers × 5 sources = 500 rows. Label = cited in that answer
+  (the binary label stays reliable despite the end-only citation style; entry 6). Each row has the
+  slot shown (`position`), the GEO-bench rank, and content features on the **full** text (what this
+  engine read). Each record is checked against the dataset by query text and source URL.
+- Intervals: query bootstrap, 2,000 resamples, seed 20261205.
+- Robustness subset: drop the 45 answers with a single citation group and the capped answer
+  → 54 answers, 270 rows, 15 queries (5 queries lose all their answers).
+- New code: `src/geo_visibility/answers.py` (rows from a pilot file),
+  `evaluate.rate_by_group_bootstrap`, `evaluate.within_query_bootstrap`;
+  tests in `tests/test_answer_rows.py`.
+
+**Command:** `PYTHONPATH=src python scripts/analyze_permuted_run.py --config experiments/configs/analyze_step4.toml`
+→ `experiments/results/step4-analysis/`
+
+**Method problem found and fixed: pooled LOQO AUC is biased.** The first output gave "GEO-bench
+rank only: AUC 0.242", far below chance for a feature with no information. Cause: with no useful
+feature, a leave-one-query-out model predicts the training queries' citation rate, which is low
+exactly when the held-out query cites a lot; pooled over queries, predictions become
+anti-correlated with the labels. The effect is large here because query citation rates range from
+0.24 to 0.92. [INFERENCE] It also deflates every earlier pooled LOQO AUC (including Ronita's 0.673,
+and explains why her "position only" model scored 0.567 while position alone scored 0.652).
+Fix: report the **within-query AUC** (AUC inside each query, averaged over queries), which measures
+the actual task, telling apart the sources of one query. Pooled numbers are kept for comparison.
+A test reproduces the bias on synthetic data. A smaller version of the same leave-one-out effect
+remains for features with no real signal (rank-only model, within-query 0.44 [0.37, 0.50]).
+
+**Results, all answers (500 rows, 20 queries):**
+
+| Slot shown | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Cite rate [95%] | 0.80 [0.69, 0.89] | 0.65 [0.51, 0.78] | 0.55 [0.42, 0.67] | 0.46 [0.32, 0.60] | 0.51 [0.37, 0.63] |
+| Minus slot 1 [95%] | | −0.15 [−0.29, −0.01] | −0.25 [−0.39, −0.12] | −0.34 [−0.53, −0.14] | −0.29 [−0.48, −0.09] |
+
+| GEO-bench rank | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Cite rate [95%] | 0.58 [0.44, 0.71] | 0.59 [0.45, 0.72] | 0.61 [0.47, 0.74] | 0.59 [0.46, 0.71] | 0.60 [0.48, 0.71] |
+
+Each feature on its own, within-query AUC [95%]: slot 0.642 [0.53, 0.74]; TF-IDF 0.577
+[0.50, 0.65]; query-word overlap 0.570 [0.52, 0.63]; reference phrases 0.556 [0.50, 0.62];
+numbers 0.533 [0.46, 0.60]; GEO-bench rank 0.508 [0.43, 0.59]; quotations 0.501 [0.45, 0.55];
+log length 0.474 [0.41, 0.54].
+
+LOQO models, within-query AUC [95%]: slot only 0.642 [0.53, 0.74]; content only 0.575
+[0.51, 0.64]; **slot + content 0.667 [0.57, 0.75], +0.025 [−0.01, +0.06] vs slot only, wins 92%**;
+slot + content + rank 0.652 [0.56, 0.74]. (Pooled AUCs: 0.569, 0.553, 0.620, 0.615.)
+
+**Results, robustness subset (270 rows, 15 queries; 13 usable for within-query AUC):** slot effect
+in the same direction (0.83, 0.74, 0.72, 0.61, 0.59), intervals wider and touching zero for slots
+4–5 (−0.22 [−0.46, 0.00], −0.24 [−0.47, 0.00]). Slot within-query AUC 0.635 [0.50, 0.76]; no model
+beats slot only (slot + content −0.005 [−0.11, +0.11]). GEO-bench rank 1 is cited more here (0.81 vs
+0.63–0.69) but with 15 queries this is not established.
+
+**Supervisor's extra questions (all answers):**
+- Sources cited per answer: mean 2.97 (1: 22 answers, 2: 21, 3: 20, 4: 12, 5: 25). Share of a
+  query's sources cited: median 0.62, range 0.24–0.92.
+- Slot × length (median split on full length; ~50 rows per cell, no intervals): long sources
+  0.85, 0.66, 0.48, 0.50, 0.39 by slot; short sources 0.76, 0.64, 0.62, 0.43, 0.65.
+  [INFERENCE] Tentatively, a bad slot costs long sources more than short ones.
+- Never cited in any of 5 answers despite random slots: 8 of 100 sources; always cited: 13. Never-
+  cited sources have about half the TF-IDF similarity (0.091 vs 0.187) and similar length.
+  [INFERENCE] Clearly irrelevant sources are skipped whatever their slot.
+
+**Conclusions:**
+1. **The position effect is established and caused by the prompt slot**: slot 1 is cited 80% of the
+   time vs 46–65% for later slots, every difference's interval excludes zero; with random order the
+   GEO-bench rank has no effect.
+2. Relevance (TF-IDF, query-word overlap) carries a weak signal on its own (within-query AUC about
+   0.57–0.58, intervals at or just above 0.5). Length and quotations carry none.
+3. Adding content to the slot helps a little (+0.025, wins 92%) but is not established.
+4. Method: within-query AUC is the right measure for model comparisons; pooled LOQO AUC is biased by
+   differences in citation rate between queries.
 
 ---
 
@@ -403,6 +530,12 @@ whether it was hit.
   query. Check what a compression keeps before trusting it.
 - When trying several settings, report all of them; the best of many tries is optimistic.
 - Always cap LLM output length and record when the cap is hit; one runaway answer stopped a run.
+- A "cited rate" depends on citation style as much as on the model: end-only citation groups lower
+  it and inflate word-count scores. Check how answers cite before comparing rates.
+- Pooled leave-one-query-out AUC is biased when queries differ in citation rate (a no-information
+  feature scored 0.24). Compare models with the within-query AUC.
+- A number far from what is possible (an AUC well below 0.5) is a signal to check the method, not a
+  finding.
 
 ## Open questions
 
@@ -415,8 +548,11 @@ whether it was hit.
 ## Next steps
 
 1. (Decided, entry 6.) Within-query fixes for the pair vector dropped in favour of more data.
-2. (In progress, entry 6.) Run the permuted full-text pilot; then build per-answer analysis rows
-   and rerun the feature, embedding and uncertainty analyses on the new labels; then add queries.
+2. (Done, entries 6–7.) Permuted full-text run and its analysis. Still open: mxbai features on full
+   text for these rows (needs Ollama on the laptop); recompute Ronita's model table with the
+   within-query AUC.
+2b. Same run with Ronita's engine (Qwen/Qwen3-4B via Hugging Face, paper prompt, thinking off, full
+   text, random order, her 20 queries) on her Colab GPU; notebook to be built in our repo.
 3. Prompt comparison on Ronita's 20 queries: A = our prompt, B = paper's prompt verbatim; also
    with vs without the injection-guard line.
 4. RAG variant (retrieve chunks from the query's own sources before generation).

@@ -32,7 +32,7 @@ from .pairs import AnswerRun
 
 # Features where a LOWER value means "more likely cited". Their sign is flipped before
 # computing AUC, Spearman and top-1, so every score reads "higher = better".
-LOWER_IS_BETTER = frozenset({"position"})
+LOWER_IS_BETTER = frozenset({"position", "rank"})  # prompt slot, GEO-bench rank
 
 
 def stability_summary(pairs: pd.DataFrame, runs: Iterable[AnswerRun], orders: Sequence[str] = ("original",)) -> dict[str, float]:
@@ -225,6 +225,108 @@ def query_bootstrap(
                 "diff_ci_high": float(np.percentile(diffs, 100 - tail)),
                 "share_better": float((diffs > 0).mean()),
                 "n_resamples_used": int(len(aucs)),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def rate_by_group_bootstrap(
+    data: pd.DataFrame,
+    group: str,
+    n_resamples: int = 2000,
+    seed: int = 0,
+    confidence: float = 0.95,
+) -> pd.DataFrame:
+    """Share of cited rows per value of ``group`` (e.g. prompt slot), with query-bootstrap
+    intervals, plus each value's difference from the FIRST value (e.g. slot 1).
+
+    Queries are resampled with replacement, as in ``query_bootstrap``.
+    Returns: value, n_rows, rate, ci_low, ci_high, diff_vs_first, diff_ci_low, diff_ci_high.
+    """
+    rng = np.random.default_rng(seed)
+    values = sorted(data[group].unique())
+    groups = [np.flatnonzero(data["row_idx"].to_numpy() == q) for q in data["row_idx"].unique()]
+    labels = data["cited"].to_numpy()
+    keys = data[group].to_numpy()
+    samples = {value: [] for value in values}
+    for _ in range(n_resamples):
+        index = np.concatenate([groups[i] for i in rng.integers(0, len(groups), size=len(groups))])
+        for value in values:
+            mask = keys[index] == value
+            samples[value].append(labels[index][mask].mean() if mask.any() else np.nan)
+    tail = (1 - confidence) / 2 * 100
+    first = np.array(samples[values[0]])
+    rows = []
+    for value in values:
+        draws = np.array(samples[value])
+        diffs = draws - first
+        rows.append(
+            {
+                group: value,
+                "n_rows": int((keys == value).sum()),
+                "rate": float(labels[keys == value].mean()),
+                "ci_low": float(np.nanpercentile(draws, tail)),
+                "ci_high": float(np.nanpercentile(draws, 100 - tail)),
+                "diff_vs_first": float(labels[keys == value].mean() - labels[keys == values[0]].mean()),
+                "diff_ci_low": float(np.nanpercentile(diffs, tail)),
+                "diff_ci_high": float(np.nanpercentile(diffs, 100 - tail)),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def within_query_bootstrap(
+    data: pd.DataFrame,
+    scores: Mapping[str, pd.Series],
+    reference: str,
+    n_resamples: int = 2000,
+    seed: int = 0,
+    confidence: float = 0.95,
+) -> pd.DataFrame:
+    """AUC computed INSIDE each query, then averaged over queries (equal weight per query).
+
+    Why: pooled AUC over all queries also rewards or punishes differences BETWEEN queries.
+    A leave-one-query-out model with no useful feature predicts the training queries' base
+    rate, which is low exactly when the held-out query cites a lot, so its pooled AUC falls
+    below 0.5. The task is to tell apart the sources of the same query, which is what the
+    within-query AUC measures. Queries whose rows are all cited or all uncited have no
+    within-query AUC and are left out (``n_queries_used``).
+
+    Intervals: queries resampled with replacement, as in ``query_bootstrap``.
+    Same output columns as ``query_bootstrap``, plus n_queries_used.
+    """
+    if reference not in scores:
+        raise ValueError(f"reference {reference!r} is not among the scores")
+    labels = data["cited"].to_numpy()
+    per_query: dict[str, list[float]] = {name: [] for name in scores}
+    for q in data["row_idx"].unique():
+        index = np.flatnonzero(data["row_idx"].to_numpy() == q)
+        if len(np.unique(labels[index])) < 2:
+            continue
+        for name, score in scores.items():
+            per_query[name].append(roc_auc_score(labels[index], score.loc[data.index].to_numpy(dtype=float)[index]))
+    matrix = {name: np.array(values) for name, values in per_query.items()}
+    n_used = len(matrix[reference])
+    if n_used == 0:
+        raise ValueError("no query has both cited and uncited rows")
+    rng = np.random.default_rng(seed)
+    draws = rng.integers(0, n_used, size=(n_resamples, n_used))
+    tail = (1 - confidence) / 2 * 100
+    rows = []
+    for name, values in matrix.items():
+        boot = values[draws].mean(axis=1)
+        diffs = boot - matrix[reference][draws].mean(axis=1)
+        rows.append(
+            {
+                "score": name,
+                "auc": float(values.mean()),
+                "ci_low": float(np.percentile(boot, tail)),
+                "ci_high": float(np.percentile(boot, 100 - tail)),
+                "diff_vs_ref": float(values.mean() - matrix[reference].mean()),
+                "diff_ci_low": float(np.percentile(diffs, tail)),
+                "diff_ci_high": float(np.percentile(diffs, 100 - tail)),
+                "share_better": float((diffs > 0).mean()),
+                "n_queries_used": n_used,
             }
         )
     return pd.DataFrame(rows)

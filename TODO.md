@@ -156,7 +156,12 @@ per-paper notes, relevance and priority.
       explicit query rows (`query_row_indices`), raw-text fallback (row 949)
 - [ ] Run `experiments/configs/step4_permuted.toml` (Ronita's 20 queries, full text, 5 permuted
       answers each) on the laptop
-- [ ] Analysis rows per (query, source, answer) with prompt position; rerun entries 2–5 analyses
+- [x] Analysis rows per (answer, source) with prompt slot (`scripts/analyze_permuted_run.py`);
+      slot effect established, rank no effect; within-query AUC adopted (research log, entry 7)
+- [ ] mxbai features on full text for the step-4 rows (needs Ollama on the laptop)
+- [ ] Recompute Ronita's model table with the within-query AUC
+- [ ] Hugging Face provider (Qwen3-4B, thinking off) + Colab notebook in our repo; Ronita runs step 4
+      with her engine and the paper's prompt
 - [ ] Prompt comparison on Ronita's 20 queries (later, local): A = our geo-paper prompt (+ citation
       reminder), B = the paper's prompt verbatim (Ronita's). Same model and settings otherwise; compare
       labels, citation rates and position profile. Also decide whether to keep the untested
