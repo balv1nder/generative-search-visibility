@@ -231,3 +231,11 @@ MSc AI Lab Project Dossier.pdf
 scratch/
 tmp/
 temp/
+
+# ---------------------------------------------------------------
+# Ronita's separate clone of this repository (branch ronita_geo_methods),
+# kept here only as a read-only reference. It is its own git repo; never
+# commit it into this one. Her result files are copied to
+# data/raw/ronita-hypotheses/ (see the README there).
+# ---------------------------------------------------------------
+/generative-search-visibility/

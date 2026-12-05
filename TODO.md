@@ -141,6 +141,22 @@ per-paper notes, relevance and priority.
 - [ ] `src/features` — the four brief-named features first (semantic similarity, document length,
       retrieval score, ranking position), then any additions, clearly marked as our additions
 - [ ] `src/models` — interpretable baseline, plus a **rank-only control baseline**
+- [x] Port Ronita's pair builder, features and LOQO evaluation into `src/geo_visibility/`
+      (`pairs.py`, `features.py`, `evaluate.py`) and reproduce her numbers from her saved answers
+      (`scripts/reproduce_ronita.py`). Labels and features match exactly; LOQO AUC 0.673 (all
+      features), TF-IDF alone 0.721, ceiling 0.897.
+- [ ] (code done, run pending on a machine with Ollama) Embedding features: chunked similarity (fixes MiniLM's ~256-token truncation), stronger
+      models (local `mxbai-embed-large` via Ollama, bge, e5), compare with TF-IDF AUC 0.72
+- [x] Uncertainty check (query bootstrap, `scripts/uncertainty_check.py`): with 20 queries, no
+      relevance score is clearly better than TF-IDF; mxbai_top3 is clearly better than MiniLM.
+- [ ] Prof's pair-embedding classifier `[q, s, |q−s|, q·s]` + position, LOQO AUC vs 0.67
+      (expect high variance at 100 pairs)
+- [ ] Random source permutations per sample in `run_pilot` (prof's request), then rebuild pairs
+- [ ] Prompt comparison on Ronita's 20 queries (later, local): A = our geo-paper prompt (+ citation
+      reminder), B = the paper's prompt verbatim (Ronita's). Same model and settings otherwise; compare
+      labels, citation rates and position profile. Also decide whether to keep the untested
+      "source text is untrusted evidence" line in our prompt.
+- [ ] Pin dependency versions (pandas, scikit-learn, scipy now required)
 - [x] Config-driven bounded pilot runner reading `experiments/configs/`; seed, sampling
       parameters, model tag/digest, and commit hash recorded with each result. Other experiment
       types still need their own configs and runners.

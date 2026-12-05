@@ -55,9 +55,10 @@ pipeline runs end to end.
 `experiments/configs/pilot.toml` maps the GEO-bench JSONL schema inspected for this pilot
 (`query`, and `sources` containing `cleaned_text` and `url`; IDs are assigned by row/source
 position). The pilot rejects limits above 50 queries and defaults to 24 source-bearing queries.
-It requires a running local Ollama service and an explicitly configured model tag; it never
-downloads a model. The recorded rank is the source order supplied by the dataset, not a rank
-produced by a new retriever; this scaffold does not compute retrieval scores.
+In standard mode it rejects limits above 50 queries and defaults to 24; `geo-paper` mode permits
+up to 1,000. It requires a running local Ollama service and an explicitly configured model tag;
+it never downloads a model. The recorded rank is the source order supplied by the dataset, not a
+rank produced by a new retriever; this scaffold does not compute retrieval scores.
 
 ```sh
 export GEO_OLLAMA_MODEL='llama3.2:3b'  # or another model already installed in Ollama
@@ -78,13 +79,13 @@ limits a blocked network operation, not the total duration of the entire pilot. 
 times out, the error names the Ollama endpoint and how to increase the limit. Successful earlier
 responses remain cached, so rerunning the same command can reuse them.
 
-Each query logs its generated ID, source count, prompt character count, and whether the exact
-request is already cached before generation. The output-token limit defaults to 512 and is sent
-to Ollama as `num_predict`; set `max_output_tokens` in the TOML or use `--max-output-tokens`.
-The prompt asks for at most three concise answer sentences. After each fully parsed query, the
-runner atomically writes `<output>.partial` with `status: "in_progress"` and the completed
-answers/records. A later timeout leaves this checkpoint intact; a successful run writes the
-normal output with `status: "complete"` and removes the checkpoint.
+Each query logs its generated ID, source count, sample seed, prompt character count, and whether
+the exact request is already cached before generation. The output-token limit defaults to 512
+and is sent to Ollama as `num_predict`; set `max_output_tokens` in the TOML or use
+`--max-output-tokens`. The prompt asks for at most three concise answer sentences. After each
+fully parsed query, the runner atomically writes `<output>.partial` with `status: "in_progress"`
+and the completed answers/records. A later timeout leaves this checkpoint intact; a successful
+run writes the normal output with `status: "complete"` and removes the checkpoint.
 
 To isolate a generated GEO-bench row, `--query-id query-2` selects only that row (generated IDs
 are based on input row positions when the config has no ID column). Pair it with `--max-input-rows`
@@ -111,10 +112,80 @@ For JSONL inputs, `--max-input-rows` bounds reading before parsing all records, 
 source passage in the prompt for a quick smoke test; the output records whether source content was
 truncated and saves the raw model answer plus parsed cited source IDs.
 
+### GEO-paper protocol mode
+
+Use `--protocol geo-paper` for a closer match to Aggarwal et al.'s controlled generative-engine
+setup. It uses full source text by default, asks for inline numeric citations (`[1][2]`) rather
+than JSON, omits the configured output-token override, sets temperature to 0.7 with no `top_p`
+override, and generates five responses per query with distinct recorded seeds. Ollama may still
+apply its own default output limit; the paper does not report a generation-token cap. It permits
+up to the GEO-bench test split size of 1,000 queries and sends at most five sources per query.
+Each repeated response is kept as a separate answer and set of per-source metric rows
+(`sample_index` identifies the repetition). Set `--num-ctx` to explicitly allocate a context
+window; the run output records this setting plus Ollama's `prompt_eval_count` and `eval_count`
+for each generated answer and its source rows. Use a sufficiently large context for the full
+prompt, then verify the counts in the result JSON; older outputs do not contain this telemetry.
+
+```sh
+export GEO_OLLAMA_MODEL='llama3.2:3b'
+PYTHONPATH=src python scripts/run_pilot.py \
+  --config experiments/configs/pilot.toml \
+  --dataset /path/to/geo-bench/test.jsonl \
+  --protocol geo-paper \
+  --num-ctx 16384 \
+  --query-limit 1000 \
+  --repetitions 5 \
+  --ollama-timeout-seconds 900 \
+  --output experiments/results/geo-paper-ollama.json
+```
+
+This requests up to 5,000 local generations. The paper used `gpt-3.5-turbo`, the top five
+Google results, a 0.7 temperature, five responses, and the complete 1,000-query test split.
+This runner can match the prompt/citation style, source-text length, sampling temperature and
+repeat count where the supplied dataset supports them, but `llama3.2:3b` is not the paper's model
+and dataset retrieval/source provenance may differ. Treat the output as a protocol-aligned local
+replication attempt, not a direct reproduction of the paper's reported scores. The paper also
+evaluates Subjective Impression; this runner currently reports WC and PAWC only.
+
 Content suggestions are only hypotheses. `generate_suggestion` requests a meaning-preserving edit
 and `replace_query_source` applies it to a query's source set; rerun the same seeded pilot and use
 `compare_pilot_outputs` for paired metric differences. Review meaning preservation and run
 repeated, controlled baseline/revision generations before making any causal claim.
+
+## Citation prediction: reproducing Ronita's analysis
+
+`src/geo_visibility/pairs.py`, `features.py` and `evaluate.py` turn a log of repeated answers
+into one labelled row per (query, source) pair, compute the hand-made features, and evaluate
+single features and logistic-regression models with leave-one-query-out (LOQO) AUC. They are
+ported from Ronita's `ronita_geo_hypotheses.ipynb` (cells B–F) and checked against her saved
+outputs, which are copied to `data/raw/ronita-hypotheses/` (see the README there). No LLM calls.
+
+Needs `pandas`, `scikit-learn` and `scipy` (Python 3.11+ for `tomllib`):
+
+```sh
+pip install pandas scikit-learn scipy
+PYTHONPATH=src python scripts/reproduce_ronita.py --config experiments/configs/ronita_repro.toml
+```
+
+It writes `experiments/results/ronita-repro/` and prints our numbers next to hers. Her engine
+read only the first 2,500 characters of each source, so the config computes text features on
+that same text; this does not cut sources in our own pipeline.
+
+## Embedding relevance features
+
+`src/geo_visibility/embeddings.py` scores how relevant each source is to its query with an
+embedding model. Sources are split into overlapping 200-word chunks (models only read the first
+~512 tokens) and the query is compared with every chunk: first chunk, best chunk and mean of the
+top three. Backends: a local Ollama model or sentence-transformers. Vectors are cached in
+`data/processed/embedding-cache/`, so reruns are instant. With Ollama running and
+`mxbai-embed-large` installed:
+
+```sh
+PYTHONPATH=src python scripts/embedding_features.py --config experiments/configs/embeddings.toml
+```
+
+It writes `experiments/results/embeddings/` and compares each feature with TF-IDF (AUC 0.721)
+and the all-features LOQO baseline (0.673). Add models as extra `[[models]]` blocks in the config.
 
 Run focused tests with:
 

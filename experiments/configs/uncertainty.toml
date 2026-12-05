@@ -1,0 +1,21 @@
+# Uncertainty check (query bootstrap) for the relevance scores and the combined models.
+# Reads the pairs table written by scripts/embedding_features.py. No LLM or embedding calls.
+#
+#   PYTHONPATH=src python scripts/uncertainty_check.py --config experiments/configs/uncertainty.toml
+
+pairs_path = "experiments/results/embeddings/pairs_embedding_features.csv"
+output_dir = "experiments/results/uncertainty"
+n_resamples = 2000
+seed = 20261205
+confidence = 0.95
+logreg_C = 1.0
+
+# Part 1: each relevance score on its own, compared with TF-IDF.
+single_scores = ["tfidf_sim", "semantic_sim", "mxbai_first", "mxbai_max", "mxbai_top3"]
+single_reference = "tfidf_sim"
+
+# Part 2: the combined LOQO model, Ronita's MiniLM version vs the mxbai_top3 version.
+base_features = ["position", "query_overlap", "tfidf_sim", "log_words_full",
+                 "numbers_per100", "quotes_per100", "citephrases_per100"]
+model_variants = ["semantic_sim", "mxbai_top3"]   # the one relevance-embedding feature added
+model_reference = "semantic_sim"

@@ -1,0 +1,23 @@
+# Reproduce Ronita's citation-prediction analysis (ronita_geo_hypotheses.ipynb, cells B-F)
+# from her saved answers, with this repository's code. Makes NO LLM calls (cost: $0).
+#
+# Run from the repository root:
+#   PYTHONPATH=src python scripts/reproduce_ronita.py --config experiments/configs/ronita_repro.toml
+
+dataset_path = "data/raw/geo-bench/test.jsonl"
+runs_path = "data/raw/ronita-hypotheses/geo_hypothesis_runs.jsonl"
+reference_pairs_path = "data/raw/ronita-hypotheses/geo_pairs_features.csv"
+reference_models_path = "data/raw/ronita-hypotheses/geo_predictor_results.csv"
+output_dir = "experiments/results/ronita-repro"
+
+# Her engine only read the first 2,500 characters of each source, so to explain HER labels
+# the text features must be computed on that same text. This does NOT cut sources in our
+# own pipeline; our runs use no limit.
+source_char_limit = 2500
+
+# semantic_sim needs an embedding model (all-MiniLM-L6-v2 in her notebook). Until the
+# embeddings step exists here, take her values from the reference CSV.
+semantic_sim_from_reference = true
+
+cited_threshold = 0.5   # cited = cited in >= 50% of answers (2 of 3)
+logreg_C = 1.0          # her notebook's default

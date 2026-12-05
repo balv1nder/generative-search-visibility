@@ -1,0 +1,38 @@
+# Embedding relevance features on Ronita's 100 (query, source) pairs. No LLM generation;
+# only embedding calls to a LOCAL model (cost: $0). Vectors are cached, so reruns are instant.
+#
+# Run from the repository root, with Ollama running:
+#   PYTHONPATH=src python scripts/embedding_features.py --config experiments/configs/embeddings.toml
+
+dataset_path = "data/raw/geo-bench/test.jsonl"
+runs_path = "data/raw/ronita-hypotheses/geo_hypothesis_runs.jsonl"
+reference_pairs_path = "data/raw/ronita-hypotheses/geo_pairs_features.csv"
+output_dir = "experiments/results/embeddings"
+cache_dir = "data/processed/embedding-cache"
+
+# Same text Ronita's engine read (her labels). Our own full-text runs will use no limit.
+source_char_limit = 2500
+cited_threshold = 0.5
+logreg_C = 1.0
+
+# Chunks of 200 words (~260-300 tokens) overlapping by 50, so each chunk fits mxbai's
+# 512-token window and a sentence cut at a boundary still appears whole in one chunk.
+chunk_words = 200
+chunk_overlap = 50
+
+[[models]]
+name = "mxbai"
+backend = "ollama"                 # "ollama" or "sentence-transformers"
+model = "mxbai-embed-large"        # Ollama tag (or Hugging Face id for sentence-transformers)
+ollama_url = "http://127.0.0.1:11434"
+# mixedbread's recommended instruction for retrieval queries; documents get no prefix.
+query_prefix = "Represent this sentence for searching relevant passages: "
+document_prefix = ""
+
+# More models can be added as extra [[models]] blocks, e.g. after `ollama pull nomic-embed-text`:
+# [[models]]
+# name = "nomic"
+# backend = "ollama"
+# model = "nomic-embed-text"
+# query_prefix = "search_query: "
+# document_prefix = "search_document: "

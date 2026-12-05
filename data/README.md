@@ -3,7 +3,11 @@
 **No data is present in this repository yet.** Nothing here has been obtained, generated or
 verified. This file documents what we expect, and what must be recorded once data exists.
 
-Everything in `raw/` and `processed/` is **git-ignored**. Data is reproduced from its source and
+Everything in `raw/` and `processed/` is **git-ignored**.
+
+`raw/ronita-hypotheses/` holds Ronita's hypothesis-run outputs (90 answers from Qwen3-4B,
+sources cut to 2,500 characters), copied unmodified from her branch `ronita_geo_methods`.
+Ask her for the files or copy them from `experiments/results/hypotheses/` on that branch. Data is reproduced from its source and
 from the pipeline, never from version control.
 
 ## Layout
