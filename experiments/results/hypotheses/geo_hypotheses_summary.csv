@@ -1,0 +1,7 @@
+H,hypothesis,evidence,verdict
+H0,Citation decisions are stable across answers (predictable at all),69% pairs always/never cited; Jaccard 0.76; ceiling 90%,stable
+H1,Sources more relevant to the query are cited more,best relevance AUC 0.72,supported (preliminary)
+H2,Higher Google rank / earlier prompt position is cited more,position AUC 0.65; same-source corr after reversal 0.26,supported (preliminary); follows the SLOT
+H3,Longer sources are cited more,length AUC 0.56,weak signal
+H4,Sources with statistics / quotations / references are cited more,"correlational: best AUC 0.65; causal (GEO rewrite, 12 queries): PAWC +27% quotations, +36% statistics",supported (preliminary)
+H5,Same properties matter for every model,"rerun Cells A-G with another model (llm = HFProvider(""Qwen/Qwen3-4B-Instruct-2507"")) and compare",next step

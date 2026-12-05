@@ -1,0 +1,7 @@
+model,AUC,accuracy,top-1 hit
+majority class (always the most common label),0.5,0.73,0.2
+rank only (H2),0.567224759005581,0.73,0.6
+"query-word overlap only (teacher baseline, H1)",0.6017250126839168,0.7,0.55
+relevance features (H1),0.658802638254693,0.66,0.35
+"content features, no position (H1+H3+H4)",0.6562658548959919,0.68,0.5
+all features,0.6727549467275494,0.72,0.55
