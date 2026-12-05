@@ -33,6 +33,9 @@ class LLMResponse:
     provider_version: str | None = None
     prompt_eval_count: int | None = None
     eval_count: int | None = None
+    # Why generation stopped, as reported by the backend (Ollama: "stop" = finished,
+    # "length" = hit max_output_tokens). None for older cached responses.
+    done_reason: str | None = None
 
 
 class LLMProvider(Protocol):
@@ -164,6 +167,7 @@ class OllamaProvider:
             provider_version=model_digest,
             prompt_eval_count=body.get("prompt_eval_count"),
             eval_count=body.get("eval_count"),
+            done_reason=body.get("done_reason"),
         )
 
 

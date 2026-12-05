@@ -141,3 +141,51 @@ class ScriptSmokeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PairEmbeddingTests(unittest.TestCase):
+    def test_pair_vector_layout(self) -> None:
+        from geo_visibility.pair_embeddings import pair_vectors
+
+        q = np.array([[1.0, 0.0]])
+        s = np.array([[0.6, 0.8]])
+        np.testing.assert_allclose(pair_vectors(q, s), [[1.0, 0.0, 0.6, 0.8, 0.4, 0.8, 0.6, 0.0]])
+        with self.assertRaises(ValueError):
+            pair_vectors(q, np.ones((1, 3)))
+
+    def test_source_vector_is_normalised_mean_of_chunks(self) -> None:
+        from geo_visibility.pair_embeddings import query_and_source_vectors
+
+        rows = [{"query": "q", "sources": [{"cleaned_text": " ".join(f"w{i}" for i in range(30))}]}]
+        pairs = pd.DataFrame({"row_idx": [0], "source": [1]})
+        embedder = HashingEmbedder()
+        q, s = query_and_source_vectors(pairs, rows, embedder, chunk_size=10, chunk_overlap=0)
+        chunks = embedder.calls[-1]
+        self.assertEqual(len(chunks), 3)
+        expected = HashingEmbedder().embed(chunks).mean(axis=0)
+        np.testing.assert_allclose(s[0], expected / np.linalg.norm(expected), rtol=1e-5)
+        self.assertAlmostEqual(float(np.linalg.norm(q[0])), 1.0, places=5)
+
+    def test_pca_classifier_runs_inside_loqo(self) -> None:
+        from geo_visibility.evaluate import loqo_predictions_from_matrix
+        from geo_visibility.pair_embeddings import pca_classifier
+
+        rng = np.random.default_rng(0)
+        data = pd.DataFrame({"row_idx": np.repeat(np.arange(6), 4), "cited": np.tile([1, 0, 1, 0], 6)})
+        X = np.hstack([rng.normal(size=(24, 12)), data[["cited"]].to_numpy() * 3.0])  # last column = strong extra feature
+        probs = loqo_predictions_from_matrix(data, X, lambda: pca_classifier(12, 3, n_extra_columns=1))
+        self.assertFalse(probs.isna().any())
+        self.assertGreater(probs[data.cited == 1].mean(), probs[data.cited == 0].mean())
+        with self.assertRaises(ValueError):
+            pca_classifier(12, 0)
+
+
+class QueryShareTests(unittest.TestCase):
+    def test_topic_only_vectors_give_share_near_one(self) -> None:
+        from geo_visibility.pair_embeddings import query_share_of_variance
+
+        rng = np.random.default_rng(0)
+        topics = rng.normal(size=(5, 8))
+        vectors = np.repeat(topics, 4, axis=0) + rng.normal(scale=1e-3, size=(20, 8))
+        shares = query_share_of_variance(vectors, np.repeat(np.arange(5), 4), n_components=2)
+        self.assertGreater(min(shares), 0.99)

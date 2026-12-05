@@ -33,13 +33,18 @@ def run(config: dict, repo_root: Path) -> dict[str, pd.DataFrame]:
                     confidence=float(config["confidence"]))
 
     single_scores = {name: (-data[name] if name in LOWER_IS_BETTER else data[name]) for name in config["single_scores"]}
-    single = query_bootstrap(data, single_scores, config["single_reference"], **settings)
+    single = pd.concat(
+        [query_bootstrap(data, single_scores, reference, **settings).assign(reference=reference)
+         for reference in config["single_references"]],
+        ignore_index=True,
+    )
 
     model_scores = {
         f"all features + {variant}": loqo_predictions(data, list(config["base_features"]) + [variant], C=float(config["logreg_C"]))
         for variant in config["model_variants"]
     }
-    models = query_bootstrap(data, model_scores, f"all features + {config['model_reference']}", **settings)
+    model_reference = f"all features + {config['model_reference']}"
+    models = query_bootstrap(data, model_scores, model_reference, **settings).assign(reference=model_reference)
 
     output_dir = path("output_dir")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -76,9 +81,10 @@ def main() -> None:
     config = tomllib.loads(args.config.read_text(encoding="utf-8"))
     result = run(config, repo_root)
     pd.set_option("display.width", 180)
-    print(f"Part 1: each score on its own (reference: {config['single_reference']})\n")
-    print(_show(result["single"]))
-    print(f"\nPart 2: combined LOQO model (reference: all features + {config['model_reference']})\n")
+    for reference, table in result["single"].groupby("reference", sort=False):
+        print(f"Part 1: each score on its own (reference: {reference})\n")
+        print(_show(table.reset_index(drop=True)) + "\n")
+    print(f"Part 2: combined LOQO model (reference: all features + {config['model_reference']})\n")
     print(_show(result["models"]))
     print(f"\n{config['n_resamples']} query resamples, seed {config['seed']}. Wrote {config['output_dir']}")
 

@@ -187,6 +187,16 @@ PYTHONPATH=src python scripts/embedding_features.py --config experiments/configs
 It writes `experiments/results/embeddings/` and compares each feature with TF-IDF (AUC 0.721)
 and the all-features LOQO baseline (0.673). Add models as extra `[[models]]` blocks in the config.
 
+## Uncertainty check and pair-embedding classifier
+
+- `scripts/uncertainty_check.py`: query-bootstrap 95% intervals for AUCs and AUC differences.
+- `scripts/pair_embedding_classifier.py`: the supervisor's suggestion, a classifier on one vector
+  per pair `[q, s, |q−s|, q×s]` compressed with PCA inside each LOQO fold. Uses the cached mxbai
+  vectors, so run `scripts/embedding_features.py` first.
+
+Each has a config in `experiments/configs/`. All results and their interpretation are recorded in
+[`reports/research-log.md`](reports/research-log.md).
+
 Run focused tests with:
 
 ```sh

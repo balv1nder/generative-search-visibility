@@ -22,6 +22,9 @@ class DatasetColumns:
     source_text: str = "text"
     source_title: str | None = "title"
     source_url: str = "url"
+    # Optional second text field used when ``source_text`` is empty (GEO-bench: "raw_text";
+    # needed for test row 949, source 1). None = no fallback (previous behaviour).
+    source_text_fallback: str | None = None
 
 
 @dataclass(frozen=True)
@@ -151,7 +154,10 @@ def load_dataset(
                 if columns.source_id
                 else f"source-{source_number}"
             )
-            source_text = _required_text(raw_source, columns.source_text, source_where)
+            if columns.source_text_fallback and not _optional_text(raw_source, columns.source_text):
+                source_text = _required_text(raw_source, columns.source_text_fallback, source_where)
+            else:
+                source_text = _required_text(raw_source, columns.source_text, source_where)
             if source_id in seen_source_ids:
                 raise ValueError(f"{source_where}: duplicate source id {source_id!r}")
             seen_source_ids.add(source_id)

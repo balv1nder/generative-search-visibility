@@ -10,9 +10,10 @@ seed = 20261205
 confidence = 0.95
 logreg_C = 1.0
 
-# Part 1: each relevance score on its own, compared with TF-IDF.
+# Part 1: each relevance score on its own, compared with each reference in turn
+# (TF-IDF = best hand-made score; semantic_sim = Ronita's MiniLM embedding score).
 single_scores = ["tfidf_sim", "semantic_sim", "mxbai_first", "mxbai_max", "mxbai_top3"]
-single_reference = "tfidf_sim"
+single_references = ["tfidf_sim", "semantic_sim"]
 
 # Part 2: the combined LOQO model, Ronita's MiniLM version vs the mxbai_top3 version.
 base_features = ["position", "query_overlap", "tfidf_sim", "log_words_full",

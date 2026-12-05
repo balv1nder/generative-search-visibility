@@ -102,6 +102,21 @@ def loqo_predictions(data: pd.DataFrame, features: Sequence[str], C: float = 1.0
     Standardised logistic regression. If the training queries contain only one label,
     the held-out query gets that label's base rate.
     """
+    return loqo_predictions_from_matrix(
+        data,
+        data[list(features)],
+        lambda: make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=C)),
+    )
+
+
+def loqo_predictions_from_matrix(data: pd.DataFrame, X, model_factory) -> pd.Series:
+    """Leave-one-query-out predictions for any feature matrix and any scikit-learn model.
+
+    ``X`` has one row per row of ``data`` (DataFrame or array). ``model_factory()`` must
+    return a fresh, unfitted model with ``fit`` and ``predict_proba``; every step inside it
+    (scaling, PCA, ...) is therefore fitted on the training queries only.
+    """
+    rows_of = (lambda idx: X.iloc[idx]) if isinstance(X, pd.DataFrame) else (lambda idx: X[idx])
     probabilities = pd.Series(np.nan, index=data.index, dtype=float)
     splitter = LeaveOneGroupOut()
     for train, test in splitter.split(data, data["cited"], groups=data["row_idx"]):
@@ -109,9 +124,9 @@ def loqo_predictions(data: pd.DataFrame, features: Sequence[str], C: float = 1.0
         if y_train.nunique() < 2:
             probabilities.iloc[test] = y_train.mean()
             continue
-        model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000, C=C))
-        model.fit(data[list(features)].iloc[train], y_train)
-        probabilities.iloc[test] = model.predict_proba(data[list(features)].iloc[test])[:, 1]
+        model = model_factory()
+        model.fit(rows_of(train), y_train)
+        probabilities.iloc[test] = model.predict_proba(rows_of(test))[:, 1]
     return probabilities
 
 

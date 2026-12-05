@@ -8,8 +8,8 @@ from __future__ import annotations
 import json
 import random
 import re
-from dataclasses import asdict
-from typing import Callable, Iterable, Literal, Mapping
+from dataclasses import asdict, replace
+from typing import Callable, Iterable, Literal, Mapping, Sequence
 
 from .metrics import SentenceAttribution, paired_visibility_changes, score_impressions
 from .providers import LLMProvider, LLMRequest
@@ -19,6 +19,10 @@ MAX_PILOT_QUERIES = 50
 MAX_GEO_BENCH_QUERIES = 1000
 MAX_GEO_PAPER_SOURCES = 5
 PilotProtocol = Literal["standard", "geo-paper"]
+# "original": sources shown in GEO-bench order (default, previous behaviour).
+# "permuted": a fresh random order for every answer, reproducible from (seed, query id,
+# sample). Separates the effect of prompt position from the source itself.
+SourceOrder = Literal["original", "permuted"]
 
 # Optional addition to the GEO-paper prompt: repeats the question and the citation
 # rule AFTER the search results. Small models tend to lose an instruction placed
@@ -36,6 +40,24 @@ def _response_excerpt(response_text: str, limit: int = 500) -> str:
     if len(excerpt) > limit:
         excerpt = f"{excerpt[:limit]}..."
     return repr(excerpt)
+
+
+def source_permutation(seed: int, query_id: str, sample_index: int, n_sources: int) -> list[int]:
+    """Prompt order for one answer: original source indices (0-based) in the order shown."""
+    order = list(range(n_sources))
+    random.Random(f"{seed}:{query_id}:{sample_index}").shuffle(order)
+    return order
+
+
+def select_queries_by_id(queries: Iterable[QueryExample], query_ids: Sequence[str]) -> list[QueryExample]:
+    """The queries with these IDs, in the given order. Unknown or repeated IDs are errors."""
+    if len(set(query_ids)) != len(query_ids):
+        raise ValueError("query_ids contains duplicates")
+    by_id = {query.id: query for query in queries}
+    missing = [query_id for query_id in query_ids if query_id not in by_id]
+    if missing:
+        raise ValueError(f"query IDs not found in the loaded dataset: {missing}")
+    return [by_id[query_id] for query_id in query_ids]
 
 
 def select_pilot_queries(
@@ -259,6 +281,8 @@ def run_pilot(
     repetitions: int = 1,
     max_query_limit: int = MAX_PILOT_QUERIES,
     citation_reminder: bool = False,
+    source_order: SourceOrder = "original",
+    query_ids: Sequence[str] | None = None,
     on_query_start: Callable[[QueryExample, LLMRequest], None] | None = None,
     on_query_complete: (
         Callable[
@@ -278,6 +302,8 @@ def run_pilot(
         raise ValueError(f"unsupported pilot protocol: {protocol!r}")
     if citation_reminder and protocol != "geo-paper":
         raise ValueError("citation_reminder is only supported with the geo-paper protocol")
+    if source_order not in ("original", "permuted"):
+        raise ValueError(f"unsupported source order: {source_order!r}")
     return _run_pilot_samples(
         queries=queries,
         provider=provider,
@@ -293,6 +319,8 @@ def run_pilot(
         repetitions=repetitions,
         max_query_limit=max_query_limit,
         citation_reminder=citation_reminder,
+        source_order=source_order,
+        query_ids=query_ids,
         on_query_start=on_query_start,
         on_query_complete=on_query_complete,
     )
@@ -313,13 +341,19 @@ def _run_pilot_samples(
     repetitions: int,
     max_query_limit: int,
     citation_reminder: bool,
+    source_order: SourceOrder,
+    query_ids: Sequence[str] | None,
     on_query_start: Callable[[QueryExample, LLMRequest], None] | None,
     on_query_complete: (
         Callable[[list[dict[str, object]], list[str], list[dict[str, object]]], None]
         | None
     ),
 ) -> tuple[list[dict[str, object]], list[str], list[dict[str, object]]]:
-    selected = select_pilot_queries(queries, query_limit, seed, max_query_limit)
+    selected = (
+        select_queries_by_id(queries, query_ids)
+        if query_ids is not None
+        else select_pilot_queries(queries, query_limit, seed, max_query_limit)
+    )
     records: list[dict[str, object]] = []
     answers: list[dict[str, object]] = []
     completed_query_ids: list[str] = []
@@ -330,11 +364,23 @@ def _run_pilot_samples(
             else query.sources
         )
         source_ids = [source.id for source in sources]
-        prompt = build_answer_prompt(
-            query, source_char_limit, protocol, citation_reminder=citation_reminder
-        )
         for sample_index in range(repetitions):
             sample_seed = seed + sample_index
+            # Order in which the sources are shown in this answer's prompt.
+            order = (
+                source_permutation(seed, query.id, sample_index, len(sources))
+                if source_order == "permuted"
+                else list(range(len(sources)))
+            )
+            shown_sources = [sources[index] for index in order]
+            shown_ids = [source.id for source in shown_sources]
+            prompt_position = {source_id: slot for slot, source_id in enumerate(shown_ids, start=1)}
+            prompt = build_answer_prompt(
+                replace(query, sources=tuple(shown_sources)),
+                source_char_limit,
+                protocol,
+                citation_reminder=citation_reminder,
+            )
             request = LLMRequest(
                 prompt=prompt,
                 model=model,
@@ -353,7 +399,7 @@ def _run_pilot_samples(
             attributions = (
                 parse_attributions(response.text, set(source_ids))
                 if protocol == "standard"
-                else parse_geo_paper_attributions(response.text, source_ids)
+                else parse_geo_paper_attributions(response.text, shown_ids)
             )
             missing_citations = [
                 index
@@ -366,6 +412,8 @@ def _run_pilot_samples(
                     "sample_index": sample_index + 1,
                     "seed": sample_seed,
                     "query": query.query,
+                    "source_order_mode": source_order,
+                    "shown_source_ids": shown_ids,
                     "answer": response.text,
                     "cited_source_ids": sorted(
                         {
@@ -393,6 +441,8 @@ def _run_pilot_samples(
                     "llm_provider_version": response.provider_version,
                     "prompt_eval_count": response.prompt_eval_count,
                     "eval_count": response.eval_count,
+                    "done_reason": response.done_reason,
+                    "hit_output_cap": response.done_reason == "length",
                 }
             )
             scores = score_impressions(attributions, source_ids)
@@ -406,7 +456,8 @@ def _run_pilot_samples(
                         "doc_title": source.title,
                         "doc_url": source.url,
                         "retrieved": True,
-                        "rank": rank,
+                        "rank": rank,  # position in GEO-bench (the search engine's rank)
+                        "prompt_position": prompt_position[source.id],  # slot shown in this prompt
                         "cited": any(
                             source.id in sentence.source_ids for sentence in attributions
                         ),

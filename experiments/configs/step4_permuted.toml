@@ -1,0 +1,42 @@
+# Step 4: random source order per answer, full source text, our prompt (+ citation reminder),
+# on the same 20 GEO-bench test queries Ronita used.
+#
+# Cost: $0 (local Ollama). 20 queries x 5 answers = 100 generations; roughly 30-90 minutes on a
+# laptop. Every answer is cached in .llm_cache/, so an interrupted run resumes where it stopped.
+#
+# Run from the repository root (Ollama running):
+#   export GEO_OLLAMA_MODEL='qwen2.5:3b'
+#   PYTHONPATH=src python scripts/run_pilot.py --config experiments/configs/step4_permuted.toml \
+#     --protocol geo-paper --citation-reminder --num-ctx 16384 --repetitions 5 \
+#     --max-output-tokens 1024 --ollama-timeout-seconds 900
+#
+# --max-output-tokens 1024 (Ronita's value): the first attempt without a cap stopped when one
+# answer ran past 15 minutes (see reports/research-log.md, entry 6). Normal answers use about
+# 170 tokens (max 481). Answers that hit the cap are flagged hit_output_cap = true.
+# On macOS, prefix the command with `caffeinate -i` so the laptop does not sleep mid-run.
+#
+# Settings that are command-line flags (protocol, reminder, context, repetitions) are recorded
+# in the output file's metadata, together with the git commit.
+
+dataset_path = "data/raw/geo-bench/test.jsonl"
+output_path = "experiments/results/step4-permuted-qwen2.5-3b.json"
+cache_dir = ".llm_cache"
+seed = 20261205             # answer k of a query uses seed + k; its source order uses (seed, query, k)
+ollama_timeout_seconds = 900
+
+source_order = "permuted"
+
+# Ronita's 20 queries (0-based GEO-bench test rows, her row_idx), so results can be compared
+# query by query with hers.
+query_row_indices = [978, 933, 859, 916, 127, 608, 856, 260, 147, 810,
+                     635, 972, 55, 61, 276, 285, 467, 554, 593, 994]
+
+[columns]
+query_id = ""
+query = "query"
+sources = "sources"
+source_id = ""
+source_text = "cleaned_text"
+source_text_fallback = "raw_text"
+source_title = ""
+source_url = "url"

@@ -1,0 +1,30 @@
+# Professor's suggestion: classifier on one embedding vector per (query, source) pair,
+# [q, s, |q-s|, q*s], compressed with PCA inside each leave-one-query-out fold.
+# No LLM calls. Uses the mxbai vectors cached by scripts/embedding_features.py (run that first).
+#
+#   PYTHONPATH=src python scripts/pair_embedding_classifier.py --config experiments/configs/pair_embedding_classifier.toml
+
+dataset_path = "data/raw/geo-bench/test.jsonl"
+pairs_path = "experiments/results/embeddings/pairs_embedding_features.csv"
+cache_dir = "data/processed/embedding-cache"
+output_dir = "experiments/results/pair-embedding-classifier"
+
+# Must match the embeddings run, so the cached vectors are found.
+embedder_name = "ollama:mxbai-embed-large"
+query_prefix = "Represent this sentence for searching relevant passages: "
+document_prefix = ""
+source_char_limit = 2500
+chunk_words = 200
+chunk_overlap = 50
+
+logreg_C = 1.0
+pca_components = [5, 10, 20]   # all sizes are reported, not just the best one
+
+# Hand-made features: Ronita's "all features" model (LOQO AUC 0.673) is the reference.
+position_feature = ["position"]
+hand_features = ["position", "query_overlap", "tfidf_sim", "semantic_sim", "log_words_full",
+                 "numbers_per100", "quotes_per100", "citephrases_per100"]
+
+n_resamples = 2000
+seed = 20261205
+confidence = 0.95

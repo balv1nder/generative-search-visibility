@@ -149,9 +149,14 @@ per-paper notes, relevance and priority.
       models (local `mxbai-embed-large` via Ollama, bge, e5), compare with TF-IDF AUC 0.72
 - [x] Uncertainty check (query bootstrap, `scripts/uncertainty_check.py`): with 20 queries, no
       relevance score is clearly better than TF-IDF; mxbai_top3 is clearly better than MiniLM.
-- [ ] Prof's pair-embedding classifier `[q, s, |q−s|, q·s]` + position, LOQO AUC vs 0.67
-      (expect high variance at 100 pairs)
-- [ ] Random source permutations per sample in `run_pilot` (prof's request), then rebuild pairs
+- [x] Prof's pair-embedding classifier `[q, s, |q−s|, q·s]` + PCA inside LOQO
+      (`scripts/pair_embedding_classifier.py`): no variant beats the hand-made model; PCA mostly
+      keeps query topic. See `reports/research-log.md`, entry 5.
+- [x] Random source permutations per sample in `run_pilot` (`source_order = "permuted"`),
+      explicit query rows (`query_row_indices`), raw-text fallback (row 949)
+- [ ] Run `experiments/configs/step4_permuted.toml` (Ronita's 20 queries, full text, 5 permuted
+      answers each) on the laptop
+- [ ] Analysis rows per (query, source, answer) with prompt position; rerun entries 2–5 analyses
 - [ ] Prompt comparison on Ronita's 20 queries (later, local): A = our geo-paper prompt (+ citation
       reminder), B = the paper's prompt verbatim (Ronita's). Same model and settings otherwise; compare
       labels, citation rates and position profile. Also decide whether to keep the untested

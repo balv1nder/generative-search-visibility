@@ -87,6 +87,14 @@ def main() -> None:
     )
     parser.add_argument("--query-limit", type=int, help="Override the configured query limit")
     parser.add_argument(
+        "--source-order",
+        choices=("original", "permuted"),
+        help=(
+            "original (default): sources in GEO-bench order; permuted: a fresh random order "
+            "for every answer, reproducible from the seed (separates position from content)"
+        ),
+    )
+    parser.add_argument(
         "--max-input-rows",
         type=int,
         help="Read at most this many rows (useful for a tiny smoke test)",
@@ -145,6 +153,15 @@ def main() -> None:
             raise ValueError(
                 f"Query ID {args.query_id!r} was not found in the loaded dataset rows"
             )
+    # Explicit query selection: 0-based GEO-bench row numbers (the same numbering as
+    # Ronita's row_idx). Our query IDs are 1-based ("query-N"), hence the +1.
+    row_indices = config.get("query_row_indices")
+    query_ids = None
+    if row_indices is not None:
+        if args.query_id is not None:
+            parser.error("--query-id cannot be combined with query_row_indices in the config")
+        query_ids = [f"query-{int(row) + 1}" for row in row_indices]
+    source_order = args.source_order or config.get("source_order", "original")
     ollama_config = OllamaConfig.from_env()
     ollama_timeout_seconds = (
         args.ollama_timeout_seconds
@@ -202,6 +219,8 @@ def main() -> None:
     max_query_limit = (
         MAX_GEO_BENCH_QUERIES if protocol == "geo-paper" else MAX_PILOT_QUERIES
     )
+    if query_ids is not None:
+        query_limit = len(query_ids)  # explicit selection; recorded for clarity
     commit = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=repo_root,
@@ -223,6 +242,8 @@ def main() -> None:
         "git_worktree_dirty": bool(git_status.strip()),
         "protocol": protocol,
         "citation_reminder": args.citation_reminder,
+        "source_order": source_order,
+        "query_row_indices": row_indices,
         "query_limit": query_limit,
         "repetitions": repetitions,
         "max_input_rows": args.max_input_rows,
@@ -271,6 +292,13 @@ def main() -> None:
             f"{partial_output_path}",
             flush=True,
         )
+        capped = sum(bool(answer.get("hit_output_cap")) for answer in answers)
+        if capped:
+            print(
+                f"Note: {capped} answer(s) so far stopped at the output-token cap "
+                "(done_reason 'length'); they are flagged with hit_output_cap in the output.",
+                flush=True,
+            )
 
     try:
         records, selected_query_ids, answers = run_pilot(
@@ -288,6 +316,8 @@ def main() -> None:
             repetitions=repetitions,
             max_query_limit=max_query_limit,
             citation_reminder=args.citation_reminder,
+            source_order=source_order,
+            query_ids=query_ids,
             on_query_start=log_query_start,
             on_query_complete=save_checkpoint,
         )
